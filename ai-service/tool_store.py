@@ -2,15 +2,93 @@ import re
 import httpx
 from urllib.parse import unquote
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 from models import PyObjectId
 from database import get_db
 from config import get_settings
+from utils.json_helpers import serialize_datetime
 
+
+def is_occurrence_on_day(reminder: dict, target_date: datetime) -> bool:
+    freq = reminder.get("frequencyType", "daily")
+    if freq == "daily":
+        return True
+    
+    target = target_date.replace(hour=0, minute=0, second=0, microsecond=0)
+    
+    anchor_raw = reminder.get("time")
+    if not anchor_raw:
+        return True
+        
+    try:
+        if isinstance(anchor_raw, datetime):
+            anchor = anchor_raw
+        elif "T" in str(anchor_raw):
+            anchor = datetime.fromisoformat(str(anchor_raw).replace("Z", "+00:00"))
+        else:
+            return True
+        anchor = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
+        
+        if target.tzinfo:
+            target = target.replace(tzinfo=None)
+        if anchor.tzinfo:
+            anchor = anchor.replace(tzinfo=None)
+    except Exception:
+        return True
+        
+    if target < anchor:
+        return False
+        
+    if freq == "weekly":
+        js_day = target.isoweekday() % 7
+        return js_day in reminder.get("daysOfWeek", [])
+        
+    if freq == "interval_days":
+        diff = (target - anchor).days
+        return diff % int(reminder.get("interval", 1)) == 0
+        
+    if freq == "interval_months":
+        if target.day != anchor.day:
+            return False
+        month_diff = (target.year * 12 + target.month) - (anchor.year * 12 + anchor.month)
+        return month_diff % int(reminder.get("interval", 1)) == 0
+        
+    return False
 
 class ToolStore:
     def __init__(self):
         self.db = get_db()
+
+    def _get_user_today_utc(self, user_timezone: str = "UTC") -> datetime:
+        """Constructs a UTC datetime representing the start of 'today' in the user's local timezone.
+        Matches backend's Intl.DateTimeFormat logic for streak and schedule alignment.
+        """
+        try:
+            tz = ZoneInfo(user_timezone)
+        except Exception:
+            tz = timezone.utc
+            
+        now_user = datetime.now(tz)
+        return datetime(
+            now_user.year, now_user.month, now_user.day,
+            tzinfo=timezone.utc
+        )
+
+    def _format_time_for_user(self, dt: datetime, user_timezone: str = "UTC") -> str:
+        """Formats a real UTC datetime into a human-readable local time string for the user's timezone."""
+        if not dt:
+            return "N/A"
+        try:
+            # Ensure dt has UTC tzinfo if it's naive
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            
+            tz = ZoneInfo(user_timezone)
+            local_dt = dt.astimezone(tz)
+            return local_dt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            return dt.strftime("%Y-%m-%d %H:%M (UTC)")
 
     def _to_obj_id(self, id_str: str) -> Optional[PyObjectId]:
         """Safe wrapper to convert string to PyObjectId."""
@@ -53,7 +131,7 @@ class ToolStore:
 
         for key, value in doc.items():
             if isinstance(value, datetime):
-                doc[key] = value.strftime("%Y-%m-%d %H:%M:%S")
+                doc[key] = serialize_datetime(value)
             elif isinstance(value, PyObjectId):
                 doc[key] = str(value)
 
@@ -318,6 +396,7 @@ class ToolStore:
         limit: int = 10,
         sort_by: str = "updatedAt",
         order: str = "desc",
+        user_timezone: str = "UTC",
     ) -> List[Dict[str, Any]]:
         """List user's cabinet items with enrichment for scans, streaks, and prescriptions."""
         u_id = self._to_obj_id(user_id)
@@ -393,15 +472,22 @@ class ToolStore:
                 unit_idx = i["salt"].split(":")[1]
                 count_key = f"{b_id_str}:{unit_idx}"
                 i_doc["liveScanCount"] = counts_map.get(count_key, 0)
-            else:
-                i_doc["liveScanCount"] = 0
-                
+            # Enrich isDoseDoneToday (FIX-001)
+            start_of_today_utc = self._get_user_today_utc(user_timezone)
+            logs_today_count = await self.db["dosage_logs"].count_documents({
+                "cabinetItemId": i["_id"],
+                "timestamp": {"$gte": start_of_today_utc}
+            })
+            reminders_today = [r for r in i.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+            reminders_count = len(reminders_today)
+            i_doc["isDoseDoneToday"] = reminders_count > 0 and logs_today_count >= reminders_count
+
             serialized.append(i_doc)
 
         return serialized
 
     async def search_cabinet_items(
-        self, user_id: str, query: str = None, categories: List[str] = None
+        self, user_id: str, query: str = None, categories: List[str] = None, user_timezone: str = "UTC"
     ) -> List[Dict[str, Any]]:
         """Search user's cabinet items with full enrichment."""
         u_id = self._to_obj_id(user_id)
@@ -462,6 +548,17 @@ class ToolStore:
             i_doc["blockchainVerified"] = b_info.get("isOnBlockchain", False)
             p_ids = [str(pid) for pid in i.get("prescriptionIds", [])]
             i_doc["prescriptionLabels"] = [presc_labels.get(pid, "Unknown") for pid in p_ids if pid in presc_labels]
+            
+            # Enrich isDoseDoneToday (FIX-001)
+            start_of_today_utc = self._get_user_today_utc(user_timezone)
+            logs_today_count = await self.db["dosage_logs"].count_documents({
+                "cabinetItemId": i["_id"],
+                "timestamp": {"$gte": start_of_today_utc}
+            })
+            reminders_today = [r for r in i.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+            reminders_count = len(reminders_today)
+            i_doc["isDoseDoneToday"] = reminders_count > 0 and logs_today_count >= reminders_count
+
             serialized.append(i_doc)
 
         return serialized
@@ -530,6 +627,10 @@ class ToolStore:
             except Exception:
                 pass
 
+        # Fetch user defaults for notifications to match backend
+        user = await self.db["users"].find_one({"_id": u_id})
+        notification_overrides = user.get("notificationDefaults", {}) if user else {}
+
         item = {
             "userId": u_id,
             "name": name,
@@ -553,8 +654,9 @@ class ToolStore:
             "doctorName": doctor_name,
             "notes": notes,
             "status": "active",
-            "createdAt": datetime.now(),
-            "updatedAt": datetime.now(),
+            "notificationOverrides": notification_overrides,
+            "createdAt": datetime.now(timezone.utc),
+            "updatedAt": datetime.now(timezone.utc),
         }
 
         result = await self.db["cabinet_items"].insert_one(item)
@@ -564,7 +666,18 @@ class ToolStore:
         self, item_id: str, user_id: str, updates: Dict[str, Any]
     ) -> bool:
         """Update an existing medicine in the user's cabinet."""
-        updates["updatedAt"] = datetime.now()
+        item = await self.db["cabinet_items"].find_one({"_id": self._to_obj_id(item_id), "userId": self._to_obj_id(user_id)})
+        if not item:
+            return False
+
+        if not item.get("isUserAdded"):
+            for field in ["name", "brand", "expiryDate", "batchNumber", "batchId", "productId", "salt", "isUserAdded"]:
+                updates.pop(field, None)
+        else:
+            for field in ["productId", "salt", "isUserAdded"]:
+                updates.pop(field, None)
+
+        updates["updatedAt"] = datetime.now(timezone.utc)
         result = await self.db["cabinet_items"].update_one(
             {"_id": self._to_obj_id(item_id), "userId": self._to_obj_id(user_id)},
             {"$set": updates},
@@ -612,10 +725,19 @@ class ToolStore:
         if not item or item.get("currentQuantity", 0) <= 0:
             return {"success": False, "reason": "no_stock"}
 
+        # Recency Check (5 minutes double-click prevention)
+        if item.get("lastDoseTaken"):
+            time_since_last_dose = (datetime.now(timezone.utc) - item["lastDoseTaken"].replace(tzinfo=timezone.utc)).total_seconds()
+            if time_since_last_dose < 300:
+                return {"success": False, "reason": "recent_dose"}
+
+        decrement = item.get("dosage", 1)
+        now_utc = datetime.now(timezone.utc)
+
         # Atomic Update
         result = await self.db["cabinet_items"].update_one(
             {"_id": obj_id},
-            {"$inc": {"currentQuantity": -1}, "$set": {"updatedAt": datetime.now()}},
+            {"$inc": {"currentQuantity": -decrement}, "$set": {"updatedAt": datetime.now(timezone.utc), "lastDoseTaken": now_utc}},
         )
         if result.modified_count == 0:
             return {"success": False, "reason": "update_failed"}
@@ -628,16 +750,24 @@ class ToolStore:
         WINDOW_MINUTES = 180
         reminders = item.get("reminderTimes", [])
         if reminders:
-            for r in reminders:
-                # reminder['time'] is a datetime stored as UTC 'today' at HH:MM
+            reminders_today = [r for r in reminders if is_occurrence_on_day(r, now_utc)]
+            for r in reminders_today:
                 r_time = r.get("time")
-                if isinstance(r_time, datetime):
-                    # We only care about HH:MM for today's punctuality
-                    scheduled = now_utc.replace(hour=r_time.hour, minute=r_time.minute, second=0, microsecond=0)
+                try:
+                    if isinstance(r_time, datetime):
+                        h, m = r_time.hour, r_time.minute
+                    elif "T" in str(r_time):
+                        dt = datetime.fromisoformat(str(r_time).replace("Z", "+00:00"))
+                        h, m = dt.hour, dt.minute
+                    else:
+                        h, m = map(int, str(r_time).split(":"))
+                    scheduled = now_utc.replace(hour=h, minute=m, second=0, microsecond=0)
                     diff_mins = abs((now_utc - scheduled).total_seconds()) / 60
                     if diff_mins <= WINDOW_MINUTES:
                         was_punctual = True
                         break
+                except Exception:
+                    pass
 
         await self.db["dosage_logs"].insert_one({
             "cabinetItemId": obj_id,
@@ -651,15 +781,16 @@ class ToolStore:
         current_streak = await self._sync_streak(item_id, user_timezone)
 
         # Compute isDoseDoneToday
-        start_of_today_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        start_of_today_utc = self._get_user_today_utc(user_timezone)
         logs_today = await self.db["dosage_logs"].count_documents({
             "cabinetItemId": obj_id,
             "timestamp": {"$gte": start_of_today_utc}
         })
-        reminders_count = len(item.get("reminderTimes", []))
+        reminders_today = [r for r in item.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+        reminders_count = len(reminders_today)
         is_done_today = reminders_count > 0 and logs_today >= reminders_count
 
-        new_quantity = item.get("currentQuantity", 1) - 1
+        new_quantity = item.get("currentQuantity", 1) - decrement
 
         return {
             "success": True,
@@ -686,11 +817,27 @@ class ToolStore:
         if not latest_log:
             return False
 
+        previous_log_cursor = self.db["dosage_logs"].find(
+            {"cabinetItemId": obj_id, "userId": u_id, "_id": {"$ne": latest_log["_id"]}},
+            sort=[("timestamp", -1)]
+        ).limit(1)
+        previous_log = None
+        async for log in previous_log_cursor:
+            previous_log = log
+            break
+
         await self.db["dosage_logs"].delete_one({"_id": latest_log["_id"]})
         dose_amount = latest_log.get("doseAmount", 1)
+        
+        update_set = {"updatedAt": datetime.now(timezone.utc)}
+        if previous_log:
+            update_set["lastDoseTaken"] = previous_log["timestamp"]
+        else:
+            update_set["lastDoseTaken"] = None
+
         await self.db["cabinet_items"].update_one(
             {"_id": obj_id},
-            {"$inc": {"currentQuantity": dose_amount}, "$set": {"updatedAt": datetime.now()}},
+            {"$inc": {"currentQuantity": dose_amount}, "$set": update_set},
         )
 
         # Sync with backend (FIX-002)
@@ -706,6 +853,7 @@ class ToolStore:
         frequency_type: str = "daily",
         days_of_week: list = None,
         interval: int = 1,
+        user_timezone: str = "UTC",
     ) -> bool:
         """Append a new reminder to the cabinet item's reminderTimes array."""
         u_id = self._to_obj_id(user_id)
@@ -713,11 +861,15 @@ class ToolStore:
         if not u_id or not obj_id:
             return False
 
-        # Parse HH:MM time into a full datetime stored as UTC today
+        # Parse HH:MM time into a full datetime stored as Actual UTC (matching frontend)
         try:
             h, m = map(int, time.split(":"))
-            now = datetime.now()
-            reminder_dt = now.replace(hour=h, minute=m, second=0, microsecond=0)
+            tz = ZoneInfo(user_timezone)
+            now_user = datetime.now(tz)
+            # Create a localized datetime for "Today" at the requested time
+            local_dt = now_user.replace(hour=h, minute=m, second=0, microsecond=0)
+            # Convert to UTC for storage
+            reminder_dt = local_dt.astimezone(timezone.utc)
         except Exception:
             return False
 
@@ -731,7 +883,7 @@ class ToolStore:
 
         result = await self.db["cabinet_items"].update_one(
             {"_id": obj_id, "userId": u_id},
-            {"$push": {"reminderTimes": reminder}, "$set": {"updatedAt": datetime.now()}},
+            {"$push": {"reminderTimes": reminder}, "$set": {"updatedAt": datetime.now(timezone.utc)}},
         )
         return result.modified_count > 0
 
@@ -759,7 +911,7 @@ class ToolStore:
         )
         await self.db["cabinet_items"].update_one(
             {"_id": obj_id},
-            {"$pull": {"reminderTimes": None}, "$set": {"updatedAt": datetime.now()}},
+            {"$pull": {"reminderTimes": None}, "$set": {"updatedAt": datetime.now(timezone.utc)}},
         )
         return True
 
@@ -943,7 +1095,7 @@ class ToolStore:
     # --- View Data & Dashboard Aggregators (Shifted from ChatStore & Enhanced) ---
 
     async def get_view_data(
-        self, route: str, user_id: str, role: str, params: dict = None
+        self, route: str, user_id: str, role: str, params: dict = None, user_timezone: str = "UTC"
     ) -> str:
         """Centralized aggregator for view-specific data digests, mimicking frontend fetching."""
         params = params or {}
@@ -955,7 +1107,7 @@ class ToolStore:
 
         try:
             if route in ["/customer", "/customer/cabinet"]:
-                return await self.get_customer_dashboard_data(user_id)
+                return await self.get_customer_dashboard_data(user_id, user_timezone)
 
             if route == "/customer/prescriptions":
                 return await self.get_customer_prescriptions_data(user_id)
@@ -963,10 +1115,10 @@ class ToolStore:
             if route.startswith("/customer/cabinet/"):
                 identifier = unquote(route.split("/")[-1])
                 if identifier and identifier != "cabinet":
-                    return await self.get_cabinet_item_summary(identifier, user_id)
+                    return await self.get_cabinet_item_summary(identifier, user_id, user_timezone)
 
             if route == "/manufacturer":
-                return await self.get_manufacturer_dashboard_data(user_id)
+                return await self.get_manufacturer_dashboard_data(user_id, user_timezone)
 
             if route == "/manufacturer/batches":
                 return await self.get_manufacturer_batches_data(user_id)
@@ -1022,7 +1174,7 @@ class ToolStore:
         except Exception as e:
             return f"Error gathering situational view data: {str(e)}"
 
-    async def get_manufacturer_dashboard_data(self, user_id: str) -> str:
+    async def get_manufacturer_dashboard_data(self, user_id: str, user_timezone: str = "UTC") -> str:
         """Aggregates metrics and recent activity for the manufacturer dashboard."""
         u_id = self._to_obj_id(user_id)
 
@@ -1034,9 +1186,7 @@ class ToolStore:
         )
 
         # Scans Today Logic (Optimized using denormalized manufacturer field)
-        today_start = datetime.now(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
+        today_start = self._get_user_today_utc(user_timezone)
 
         scans_today = await self.db.scans.count_documents(
             {"manufacturer": u_id, "createdAt": {"$gte": today_start}}
@@ -1060,11 +1210,7 @@ class ToolStore:
         if notifications:
             for n in notifications:
                 n_type = n.get("type", "alert").replace("_", " ").title()
-                timestamp = (
-                    n.get("createdAt").strftime("%H:%M")
-                    if n.get("createdAt")
-                    else "N/A"
-                )
+                timestamp = self._format_time_for_user(n.get("createdAt"), user_timezone)
                 summary.append(
                     f"- **[{n_type}]** {n.get('title')}: {n.get('message')} ({timestamp})"
                 )
@@ -1073,7 +1219,7 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_customer_dashboard_data(self, user_id: str) -> str:
+    async def get_customer_dashboard_data(self, user_id: str, user_timezone: str = "UTC") -> str:
         """Aggregates overview data for the customer 'My Medicines' dashboard."""
         u_id = self._to_obj_id(user_id)
         total_items = await self.db.cabinet_items.count_documents({"userId": u_id})
@@ -1084,22 +1230,21 @@ class ToolStore:
             {"userId": u_id, "isUserAdded": True}
         )
         # Backend Alignment: Expiring Soon (7 days)
-        now = datetime.now()
-        one_week_later = (now + timedelta(days=7)).strftime("%Y-%m-%d")
+        now_utc = datetime.now(timezone.utc)
+        one_week_later = now_utc + timedelta(days=7)
         expiring_soon = await self.db.cabinet_items.count_documents({
             "userId": u_id,
             "expiryDate": {"$lte": one_week_later}
         })
 
         # Backend Alignment: Scheduled Today (Items with at least one reminder)
+        # Fix: Start of today in user's timezone
+        start_of_today_utc = self._get_user_today_utc(user_timezone)
+
         scheduled_today = await self.db.cabinet_items.count_documents({
             "userId": u_id,
             "reminderTimes.0": {"$exists": True}
-        })
-
-        
-        
-        # Get max streak
+        })# Get max streak
         max_streak_doc = await self.db.cabinet_items.find({"userId": u_id}).sort("currentStreak", -1).limit(1).to_list(length=1)
         max_streak = max_streak_doc[0].get("currentStreak", 0) if max_streak_doc else 0
 
@@ -1121,7 +1266,6 @@ class ToolStore:
         # Count items with ALL today's doses already completed (isDoseDoneToday logic)
         # Approximate: count items that have logs today >= number of reminders.
         # For the dashboard summary we use a lightweight heuristic: items with at least one log today.
-        start_of_today_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         doses_logged_today = await self.db.dosage_logs.count_documents({
             "userId": u_id,
             "timestamp": {"$gte": start_of_today_utc}
@@ -1258,12 +1402,12 @@ class ToolStore:
             f"- **Blockchain Hash:** `{batch.get('blockchainHash', 'Verified')[:16]}...`",
             "\n**Verdict:** "
             + (
-                "🚨 SAFETY RECALL • DO NOT USE"
+                "[DANGER] SAFETY RECALL • DO NOT USE"
                 if batch.get("isRecalled")
                 else (
-                    "⚠️ SUSPICIOUS UNIT • POTENTIAL COUNTERFEIT"
+                    "[WARNING] SUSPICIOUS UNIT • POTENTIAL COUNTERFEIT"
                     if scan_count > 5
-                    else "✅ AUTHENTIC PRODUCT • SECURE RECORD MATCH"
+                    else "[OK] AUTHENTIC PRODUCT • SECURE RECORD MATCH"
                 )
             ),
         ]
@@ -1359,82 +1503,119 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_upcoming_doses_summary(self, user_id: str) -> str:
+    async def get_upcoming_doses_summary(self, user_id: str, user_timezone: str = "UTC") -> str:
         """Dashboard-style summary of upcoming medication doses."""
-        # This logic should ideally match backend/controllers/cabinet.controller.ts:getUpcomingDoses
-        # For the agent, we provide a human-readable list of what's due soon.
         u_id = self._to_obj_id(user_id)
         active_items = await self.db["cabinet_items"].find({
             "userId": u_id,
             "status": "active",
-            "reminderTimes": {"$exists": True, "$not": {"$size": 0}}
+            "reminderTimes.0": {"$exists": True}
         }).to_list(length=50)
 
         if not active_items:
             return "No upcoming doses scheduled."
 
-        now = datetime.now()
-        start_of_day = datetime(now.year, now.month, now.day)
+        now_utc = datetime.now(timezone.utc)
+        start_of_day = self._get_user_today_utc(user_timezone)
         end_of_day = start_of_day + timedelta(days=1, microseconds=-1)
 
-        summary = ["## Upcoming Medication Schedule"]
-        
         upcoming = []
         for item in active_items:
-            # Get logs for this item today
+            reminders = item.get("reminderTimes", [])
+            if not reminders:
+                continue
+
             logs_today_count = await self.db["dosage_logs"].count_documents({
                 "cabinetItemId": item["_id"],
                 "timestamp": {"$gte": start_of_day, "$lte": end_of_day}
             })
 
-            # Sort reminder times for this item chronologically
-            reminders = sorted(item.get("reminderTimes", []), key=lambda x: x.get("time"))
-            for idx, r in enumerate(reminders):
-                # Logic: If index < logs_today_count, it's fulfilled
-                r_time_str = r.get("time")
-                
-                # Parse time parts
-                try:
-                    if "T" in r_time_str:
-                        # Full ISO
-                        dt = datetime.fromisoformat(r_time_str.replace("Z", "+00:00"))
-                        h, m = dt.hour, dt.minute
-                    else:
-                        # HH:MM
-                        h, m = map(int, r_time_str.split(":"))
-                    
-                    scheduled_today = start_of_day.replace(hour=h, minute=m)
-                except Exception:
-                    continue
+            for r in reminders:
+                check_date = now_utc
+                found = False
+                iterations = 0
 
-                status = "Upcoming"
-                if idx < logs_today_count:
-                    status = "✅ Fulfilled Today"
-                elif scheduled_today < now:
-                    # Past time and not fulfilled
-                    status = "⚠️ Missed?"
-                
-                upcoming.append({
-                    "time": scheduled_today,
-                    "display_time": f"{h:02d}:{m:02d}",
-                    "name": item["name"],
-                    "brand": item.get("brand", "N/A"),
-                    "status": status,
-                    "ctx": r.get("mealContext", "No context")
-                })
+                while not found and iterations < 90:
+                    if is_occurrence_on_day(r, check_date):
+                        r_time = r.get("time")
+                        try:
+                            if isinstance(r_time, datetime):
+                                h, m = r_time.hour, r_time.minute
+                            elif "T" in str(r_time):
+                                dt = datetime.fromisoformat(str(r_time).replace("Z", "+00:00"))
+                                h, m = dt.hour, dt.minute
+                            else:
+                                h, m = map(int, str(r_time).split(":"))
+                        except Exception:
+                            h, m = 0, 0
+                            
+                        scheduled = check_date.replace(hour=h, minute=m, second=0, microsecond=0)
+                        is_today = check_date.date() == now_utc.date()
+
+                        if is_today:
+                            reminders_today = [rm for rm in reminders if is_occurrence_on_day(rm, now_utc)]
+                            # Sort by time
+                            def get_mins(rm):
+                                rt = rm.get("time")
+                                try:
+                                    if isinstance(rt, datetime):
+                                        return rt.hour * 60 + rt.minute
+                                    if "T" in str(rt):
+                                        dt = datetime.fromisoformat(str(rt).replace("Z", "+00:00"))
+                                        return dt.hour * 60 + dt.minute
+                                    h2, m2 = map(int, str(rt).split(":"))
+                                    return h2 * 60 + m2
+                                except Exception:
+                                    return 0
+                            reminders_today.sort(key=get_mins)
+
+                            index = -1
+                            for i, rm in enumerate(reminders_today):
+                                if rm.get("time") == r.get("time"):
+                                    index = i
+                                    break
+
+                            if index != -1 and index < logs_today_count:
+                                check_date = check_date + timedelta(days=1)
+                                iterations += 1
+                                continue
+                            
+                            is_missed = scheduled < now_utc
+                            upcoming.append({
+                                "scheduledTime": scheduled,
+                                "name": item["name"],
+                                "brand": item.get("brand", "N/A"),
+                                "isMissed": is_missed,
+                                "mealContext": r.get("mealContext", "No context"),
+                            })
+                            found = True
+                        else:
+                            upcoming.append({
+                                "scheduledTime": scheduled,
+                                "name": item["name"],
+                                "brand": item.get("brand", "N/A"),
+                                "isMissed": False,
+                                "mealContext": r.get("mealContext", "No context"),
+                            })
+                            found = True
+                    else:
+                        check_date = check_date + timedelta(days=1)
+                        iterations += 1
 
         if not upcoming:
-            return "No doses scheduled or remaining for today."
+            return "No upcoming doses scheduled."
 
-        # Sort all by actual time
-        upcoming.sort(key=lambda x: x["time"])
+        upcoming.sort(key=lambda x: x["scheduledTime"])
         
-        for u in upcoming:
-            summary.append(f"- **{u['display_time']}**: {u['name']} ({u['brand']}) - {u['status']} [{u['ctx']}]")
+        summary = ["## Upcoming Medication Schedule"]
+        for u in upcoming[:10]:
+            status = "[Missed]" if u["isMissed"] else "Upcoming"
+            display_time = self._format_time_for_user(u["scheduledTime"], user_timezone)
+            summary.append(f"- **{display_time} (Local)**: {u['name']} ({u['brand']}) - {status} [{u['mealContext']}]")
 
         return "\n".join(summary)
 
-    async def get_cabinet_item_summary(self, identifier: str, user_id: str) -> str:
+    async def get_cabinet_item_summary(self, identifier: str, user_id: str, user_timezone: str = "UTC") -> str:
         """Fetch and format detailed summary for a specific cabinet item."""
         u_id = self._to_obj_id(user_id)
         
@@ -1462,12 +1643,13 @@ class ToolStore:
         dosage_str = f"{dosage_display} {unit}" if dosage_display not in (None, "N/A") else "N/A"
 
         # Compute isDoseDoneToday for the detail view
-        start_of_today_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        start_of_today_utc = self._get_user_today_utc(user_timezone)
         logs_today = await self.db["dosage_logs"].count_documents({
             "cabinetItemId": item["_id"],
             "timestamp": {"$gte": start_of_today_utc}
         })
-        reminders_count = len(item.get("reminderTimes", []))
+        reminders_today = [r for r in item.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+        reminders_count = len(reminders_today)
         is_done_today = reminders_count > 0 and logs_today >= reminders_count
 
         summary = [
@@ -1483,7 +1665,7 @@ class ToolStore:
             f"- **Adherence Streak:** {item.get('currentStreak', 0)} Days",
             f"- **All Doses Done Today:** {'Yes' if is_done_today else 'No'}",
             f"- **Doses Logged Today:** {logs_today} / {reminders_count if reminders_count else 'N/A'} scheduled",
-            f"- **Expiry Date:** {item.get('expiryDate', 'N/A')}",
+            f"- **Expiry Date:** {self._format_time_for_user(item.get('expiryDate'), user_timezone) if isinstance(item.get('expiryDate'), datetime) else item.get('expiryDate', 'N/A')}",
             f"- **Notes:** {item.get('notes', 'None')}",
         ]
 
@@ -1505,11 +1687,11 @@ class ToolStore:
             for idx, r in enumerate(reminders):
                 r_time = r.get("time")
                 try:
-                    if hasattr(r_time, "strftime"):
-                        time_str = r_time.strftime("%H:%M")
+                    if isinstance(r_time, datetime):
+                        time_str = self._format_time_for_user(r_time, user_timezone).split(" ")[1]
                     elif r_time and "T" in str(r_time):
-                        from datetime import datetime as _dt
-                        time_str = _dt.fromisoformat(str(r_time).replace("Z", "+00:00")).strftime("%H:%M")
+                        dt = datetime.fromisoformat(str(r_time).replace("Z", "+00:00"))
+                        time_str = self._format_time_for_user(dt, user_timezone).split(" ")[1]
                     else:
                         time_str = str(r_time)
                 except Exception:
@@ -1541,15 +1723,15 @@ class ToolStore:
         results = await cursor.to_list(length=limit)
         return [self._serialize_doc(r) for r in results]
 
-    async def get_notifications_summary(self, user_id: str) -> str:
-        """Aggregate summary of user notifications."""
+    async def get_notifications_summary(self, user_id: str, user_timezone: str = "UTC") -> str:
+        """Aggregate summary of user notifications with localized timestamps."""
         notifications = await self.list_notifications(user_id, limit=5)
         if not notifications:
             return "No notifications found."
 
         summary = ["## Recent Notifications"]
         for n in notifications:
-            timestamp = n.get("createdAt", "N/A")
+            timestamp = self._format_time_for_user(n.get("createdAt"), user_timezone)
             status = " [Unread]" if not n.get("isRead") else ""
             summary.append(f"- **{n.get('title')}**: {n.get('message')} ({timestamp}){status}")
         

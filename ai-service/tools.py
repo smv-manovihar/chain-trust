@@ -764,7 +764,7 @@ class Tools:
         raw_params = params or self.query_params or {}
         try:
             data = await tool_store.get_view_data(
-                target_route, self.user_id, self.role, raw_params
+                target_route, self.user_id, self.role, raw_params, self.user_timezone
             )
             return self._format_output(
                 "SUCCESS", 
@@ -780,7 +780,7 @@ class Tools:
     async def list_notifications(self, limit: int = 20) -> str:
         """Retrieves a list of personal notifications (alerts, recalls, stock warnings). **Use** to see recent system events."""
         try:
-            data = await tool_store.get_notifications_summary(self.user_id)
+            data = await tool_store.get_notifications_summary(self.user_id, self.user_timezone)
             return self._format_output("SUCCESS", "Notifications retrieved.", data)
         except Exception as e:
             return self._format_output("ERROR", f"Failed to list notifications: {e}")
@@ -788,7 +788,7 @@ class Tools:
     async def list_upcoming_doses(self) -> str:
         """[Customer Only] Retrieves upcoming medication doses/events for the next 24 hours. **Use** to see the user's schedule."""
         try:
-            data = await tool_store.get_upcoming_doses_summary(self.user_id)
+            data = await tool_store.get_upcoming_doses_summary(self.user_id, self.user_timezone)
             return self._format_output("SUCCESS", "Upcoming doses retrieved.", data)
         except Exception as e:
             return self._format_output("ERROR", f"Failed to list upcoming doses: {e}")
@@ -805,7 +805,7 @@ class Tools:
         """Retrieves paginated medicine list. **Use** for overview. **Do NOT use** for specific lookup."""
         try:
             items = await tool_store.list_cabinet_items(
-                self.user_id, skip, limit, sort_by.value, order.value
+                self.user_id, skip, limit, sort_by.value, order.value, self.user_timezone
             )
             if not items:
                 return self._format_output(
@@ -834,7 +834,7 @@ class Tools:
         self, query: str, categories: List[str] = None
     ) -> str:
         """Regex-based name search. **Use** for finding specific meds. **Do NOT use** for listing."""
-        items = await tool_store.search_cabinet_items(self.user_id, query, categories)
+        items = await tool_store.search_cabinet_items(self.user_id, query, categories, self.user_timezone)
         if not items:
             return self._format_output(
                 "SUCCESS", f"No matches found for pattern '{query}'."
@@ -1028,6 +1028,7 @@ class Tools:
                 frequency_type=frequency_type,
                 days_of_week=days_of_week or [],
                 interval=interval,
+                user_timezone=self.user_timezone,
             )
             if success:
                 resolved_name = await self._resolve_medicine_name(medicine_id)

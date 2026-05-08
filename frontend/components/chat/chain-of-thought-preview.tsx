@@ -102,7 +102,6 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
   connectorClass,
 }: ChainOfThoughtPreviewProps) {
   const [mounted, setMounted] = useState(false);
-  const [showAll, setShowAll] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(
     controlledExpanded !== undefined
       ? controlledExpanded
@@ -123,10 +122,7 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
     return thoughts.filter((t) => !!t.tool);
   }, [thoughts]);
 
-  const displayedThoughts =
-    isStreaming && !hasContent && !showAll
-      ? toolThoughts.slice(-5)
-      : toolThoughts;
+  const displayedThoughts = toolThoughts;
 
   // Handle expanded state changes
   const handleExpandedChange = (value: boolean) => {
@@ -201,20 +197,7 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
             </CollapsibleTrigger>
           </div>
 
-          {toolThoughts.length > 5 &&
-            isStreaming &&
-            !hasContent &&
-            !showAll && (
-              <button
-                onClick={(e) => {
-                  e.preventDefault();
-                  setShowAll(true);
-                }}
-                className="text-[10px] font-semibold text-blue-500/90 hover:text-blue-500 cursor-pointer transition-colors px-2.5 py-1 bg-blue-500/5 hover:bg-blue-500/10 rounded border border-blue-500/10 flex items-center gap-1"
-              >
-                View all ({toolThoughts.length})
-              </button>
-            )}
+
         </div>
 
         {/* Chain content */}

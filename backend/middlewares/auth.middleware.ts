@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import User from '../models/user.model.js';
 import RevokedToken from '../models/revoked-token.model.js';
-import { JWT_SECRET } from '../config/config.js';
+import { JWT_SECRET, INTERNAL_API_KEY } from '../config/config.js';
 import { extractToken } from '../helpers/auth.helpers.js';
 
 export const authenticateJWT = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -92,6 +92,16 @@ export const authenticateJWTOptional = async (req: Request, _res: Response, next
 	} catch (_error) {
 		next();
 	}
+};
+
+export const authenticateOrInternal = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+	const internalSecret = req.headers['x-internal-secret'];
+	if (internalSecret && internalSecret === INTERNAL_API_KEY) {
+		next();
+		return;
+	}
+	// Fall back to regular JWT authentication
+	await authenticateJWT(req, res, next);
 };
 
 export const checkRole = (roles: string[]) => {

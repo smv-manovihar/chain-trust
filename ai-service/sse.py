@@ -5,7 +5,7 @@ from typing import Dict, List
 
 from loguru import logger
 
-from utils.json_helpers import json_dumps
+from utils.json_helpers import json_dumps, serialize_datetime
 
 
 # Manages Server-Sent Events connections with message buffering and processing state tracking.
@@ -163,7 +163,7 @@ class SSEManager:
                 partial_response = {
                     "event": "partial_response",
                     "data": self.accumulator_state[identifier].copy(),
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": serialize_datetime(datetime.now(timezone.utc)),
                 }
                 yield f"data: {json_dumps(partial_response)}\n\n"
 
@@ -226,7 +226,7 @@ class SSEManager:
         message = {
             "event": event_type,
             "data": data,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": serialize_datetime(datetime.now(timezone.utc)),
         }
 
         # Add message to buffer first (sliding window step 1)

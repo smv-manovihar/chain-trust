@@ -1,5 +1,5 @@
 import { type Router as RouterType, Router } from 'express';
-import { authenticateJWT as authenticate } from '../middlewares/auth.middleware.js';
+import { authenticateJWT as authenticate, authenticateOrInternal } from '../middlewares/auth.middleware.js';
 import {
 	getCabinetStats,
 	getUpcomingDoses,
@@ -33,7 +33,7 @@ router.put('/:id', authenticate, updateCabinetItem);
 router.delete('/:id', authenticate, removeFromCabinet);
 router.post('/mark-taken/:id', authenticate, markDoseTaken);
 router.post('/undo-dose/:id', authenticate, undoDose);
-router.post('/refresh-streak/:id', authenticate, refreshStreakHandler);
+router.post('/refresh-streak/:id', authenticateOrInternal, refreshStreakHandler);
 router.get('/logs/:id', authenticate, getDosageLogs);
 
 
