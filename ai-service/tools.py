@@ -396,14 +396,14 @@ class PrescriptionRegistry:
         self._is_built = False
         self._total_count = 0
 
-    async def build(self, skip: int = 0, limit: int = 50):
+    async def build(self, skip: int = 0, limit: int = 50, user_timezone: str = "UTC"):
         """Builds a registry of prescriptions with proxy IDs. Optimized for pagination."""
         # Note: We build incremently if skip > 0, or rebuild if skip=0
         if skip == 0:
             self.registry = {}
 
         prescriptions = await tool_store.list_prescriptions(
-            self.user_id, skip=skip, limit=limit
+            self.user_id, skip=skip, limit=limit, user_timezone=user_timezone
         )
 
         # Start indexing from where we left off or from 1
@@ -701,8 +701,10 @@ class Tools:
         if not filename:
             # Static route mapping
             route_map = {
+                "/": "landing.md",
                 "/customer": "customer-dashboard.md",
                 "/customer/cabinet": "customer-cabinet.md",
+                "/customer/cabinet/add": "customer-cabinet-add.md",
                 "/customer/agent": "customer-agent.md",
                 "/customer/notifications": "customer-notifications.md",
                 "/customer/prescriptions": "customer-prescriptions.md",
@@ -718,6 +720,11 @@ class Tools:
                 "/manufacturer/analytics/scans": "manufacturer-analytics-scans.md",
                 "/manufacturer/settings": "manufacturer-settings.md",
                 "/verify": "verify.md",
+                "/login": "auth.md",
+                "/register": "auth.md",
+                "/forgot-password": "auth.md",
+                "/reset-password": "auth.md",
+                "/verify-email": "auth.md",
             }
             filename = route_map.get(route)
 
@@ -729,6 +736,20 @@ class Tools:
                     and route != "/manufacturer/batches/new"
                 ):
                     filename = "manufacturer-batches-id.md"
+                # Handle /manufacturer/products/[productId]
+                elif (
+                    route.startswith("/manufacturer/products/")
+                    and route != "/manufacturer/products/new"
+                    and route != "/manufacturer/products"
+                ):
+                    filename = "manufacturer-products-id.md"
+                # Handle /customer/cabinet/[id]
+                elif (
+                    route.startswith("/customer/cabinet/")
+                    and route != "/customer/cabinet"
+                    and route != "/customer/cabinet/add"
+                ):
+                    filename = "customer-cabinet-id.md"
 
         if not filename:
             return self._format_output(
@@ -893,7 +914,7 @@ class Tools:
                     )
                 kwargs["prescription_ids"] = resolved_ids
 
-            success = await tool_store.add_medicine_to_cabinet(self.user_id, **kwargs)
+            success = await tool_store.add_medicine_to_cabinet(self.user_id, user_timezone=self.user_timezone, **kwargs)
             if success:
                 return self._format_output(
                     "SUCCESS", f"Added '{kwargs.get('name')}' to My Medicines."
@@ -934,7 +955,7 @@ class Tools:
                 remapped["currentQuantity"] = q
 
             success = await tool_store.update_cabinet_item(
-                medicine_id, self.user_id, remapped
+                medicine_id, self.user_id, remapped, user_timezone=self.user_timezone
             )
             if success:
                 resolved_name = await self._resolve_medicine_name(medicine_id)
@@ -1053,7 +1074,7 @@ class Tools:
         """Removes a specific reminder from a medication by its position index. **IMPORTANT:** Confirm which reminder to remove with user first. Use get_view_data to see the reminder list with indices. **Do NOT use** without user confirmation."""
         try:
             success = await tool_store.remove_reminder_from_cabinet_item(
-                medicine_id, self.user_id, reminder_index
+                medicine_id, self.user_id, reminder_index, user_timezone=self.user_timezone
             )
             if success:
                 resolved_name = await self._resolve_medicine_name(medicine_id)
@@ -1071,7 +1092,7 @@ class Tools:
     async def list_prescriptions(self, skip: int = 0, limit: int = 10) -> str:
         """Lists docs with Proxy IDs. **Use** for file discovery. **Do NOT use** to read content."""
         try:
-            await self.prescription_registry.build(skip=skip, limit=limit)
+            await self.prescription_registry.build(skip=skip, limit=limit, user_timezone=self.user_timezone)
             records = list(self.prescription_registry.registry.values())
 
             # Since build appends to registry, we need to filter only the current range
@@ -1107,7 +1128,7 @@ class Tools:
         self, doc_id: int, start_line: int = 1, end_line: int = 100
     ) -> str:
         """Digitize document by Document ID with line-level access. **Use** to read details. **Do NOT use** without Document ID."""
-        await self.prescription_registry.build()
+        await self.prescription_registry.build(user_timezone=self.user_timezone)
         doc = self.prescription_registry.get_by_id(doc_id)
         if not doc:
             return self._format_output(
@@ -1119,7 +1140,7 @@ class Tools:
         content = doc.get("content")
         if not content:
             # We fetch the full doc now using get_prescription for rich content
-            full_doc = await tool_store.get_prescription(doc["real_id"], self.user_id)
+            full_doc = await tool_store.get_prescription(doc["real_id"], self.user_id, self.user_timezone)
             content = full_doc.get("content") if full_doc else None
 
         # Fallback: On-the-fly parsing from URL
@@ -1154,7 +1175,7 @@ class Tools:
         """Global digitized content search. **Use** to find terms across files. Set include_content=True to see matching text. **Do NOT use** for summaries."""
         # Reliability Fix: Offload search to MongoDB rather than looping S3 in Python
         matches_data = await tool_store.search_prescriptions_content(
-            self.user_id, query
+            self.user_id, query, self.user_timezone
         )
 
         if not matches_data:
@@ -1249,7 +1270,7 @@ class Tools:
 
     async def get_product_info(self, product_id: str) -> str:
         """SKU-level technical metadata. **Use** for specs. **Do NOT use** for scans."""
-        product = await tool_store.get_product_by_id(product_id, self.user_id)
+        product = await tool_store.get_product_by_id(product_id, self.user_id, self.user_timezone)
         if not product:
             return self._format_output(
                 "ERROR", f"Product ID '{product_id}' not found. FALLBACK: Run `list_products` or `search_products` to find correct SKU."
@@ -1260,7 +1281,7 @@ class Tools:
 
     async def get_batch_details(self, batch_number: str) -> str:
         """Production run details/stats. **Use** for batch deep dives. **Do NOT use** for catalog edits."""
-        batch = await tool_store.get_batch_details(batch_number, self.user_id)
+        batch = await tool_store.get_batch_details(batch_number, self.user_id, self.user_timezone)
         if not batch:
             return self._format_output(
                 "ERROR", f"Batch Number '{batch_number}' not found. FALLBACK: Run `list_batches` or `search_batches` to find valid batch numbers."
@@ -1279,7 +1300,7 @@ class Tools:
         """Paginated production history. **Use** for batch discovery. **Do NOT use** for product lists."""
         try:
             batches = await tool_store.list_batches(
-                self.user_id, skip, limit, sort_by.value, order.value
+                self.user_id, skip, limit, sort_by.value, order.value, self.user_timezone
             )
             if not batches:
                 return self._format_output("SUCCESS", "No production batches enrolled.")
@@ -1303,7 +1324,7 @@ class Tools:
 
     async def search_batches(self, query: str) -> str:
         """Regex search across batches. **Use** for specific run lookup. **Do NOT use** for bulk list."""
-        batches = await tool_store.search_batches(self.user_id, query)
+        batches = await tool_store.search_batches(self.user_id, query, self.user_timezone)
         if not batches:
             return self._format_output(
                 "SUCCESS", f"No batches found matching '{query}'."
@@ -1344,7 +1365,7 @@ class Tools:
     ) -> str:
         """Paginated SKU catalog list. **Use** for catalog discovery. **Do NOT use** for batch data."""
         products = await tool_store.list_products(
-            self.user_id, skip, limit, sort_by.value, order.value
+            self.user_id, skip, limit, sort_by.value, order.value, self.user_timezone
         )
         if not products:
             return self._format_output("SUCCESS", "Product catalog is empty.")
@@ -1360,7 +1381,7 @@ class Tools:
 
     async def search_products(self, query: str) -> str:
         """Regex search across catalog. **Use** for specific SKU lookup. **Do NOT use** for batch data."""
-        products = await tool_store.search_products(self.user_id, query)
+        products = await tool_store.search_products(self.user_id, query, self.user_timezone)
         if not products:
             return self._format_output(
                 "SUCCESS", f"No products found for search '{query}'."
@@ -1397,7 +1418,7 @@ class Tools:
     ) -> str:
         """Aggregated scan location data. **Use** for spatial analysis across date ranges or specific products. **Do NOT use** for individual unit alerts."""
         data = await tool_store.get_scan_geography(
-            self.user_id, from_date, to_date, product_id, batch_number
+            self.user_id, from_date, to_date, product_id, batch_number, self.user_timezone
         )
         if not data:
             return self._format_output(
@@ -1421,7 +1442,7 @@ class Tools:
     ) -> str:
         """Identifies high-risk scans (counterfeit signals). **Use** for security deep-dives. **Do NOT use** for general volume stats."""
         data = await tool_store.get_threat_data(
-            self.user_id, from_date, to_date, product_id, batch_number
+            self.user_id, from_date, to_date, product_id, batch_number, self.user_timezone
         )
         if not data:
             return self._format_output(

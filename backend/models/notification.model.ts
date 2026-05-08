@@ -74,6 +74,8 @@ const notificationSchema = new Schema<INotification>(
 			medicineName: { type: String },
 			expiryDate: { type: Date }, // Updated to Date for UTC
 			ip: { type: String },
+			scheduledTime: { type: String }, // For deduplication
+			leadTimeApplied: { type: Number }, // For deduplication
 		},
 	},
 	{
@@ -85,6 +87,7 @@ const notificationSchema = new Schema<INotification>(
 // Indexes for fast retrieval of unread notifications for a specific user
 notificationSchema.index({ user: 1, isRead: 1 });
 notificationSchema.index({ user: 1, createdAt: -1 });
+notificationSchema.index({ 'metadata.cabinetItemId': 1, 'metadata.scheduledTime': 1, type: 1 });
 
 /**
  * Enforce the 50-notification limit per user.

@@ -2,25 +2,25 @@ import re
 import httpx
 from urllib.parse import unquote
 from datetime import datetime, timezone, timedelta
-from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 from models import PyObjectId
 from database import get_db
 from config import get_settings
 from utils.json_helpers import serialize_datetime
+from loguru import logger
 
 
 def is_occurrence_on_day(reminder: dict, target_date: datetime) -> bool:
     freq = reminder.get("frequencyType", "daily")
     if freq == "daily":
         return True
-    
+
     target = target_date.replace(hour=0, minute=0, second=0, microsecond=0)
-    
+
     anchor_raw = reminder.get("time")
     if not anchor_raw:
         return True
-        
+
     try:
         if isinstance(anchor_raw, datetime):
             anchor = anchor_raw
@@ -29,66 +29,90 @@ def is_occurrence_on_day(reminder: dict, target_date: datetime) -> bool:
         else:
             return True
         anchor = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
-        
+
         if target.tzinfo:
             target = target.replace(tzinfo=None)
         if anchor.tzinfo:
             anchor = anchor.replace(tzinfo=None)
     except Exception:
         return True
-        
+
     if target < anchor:
         return False
-        
+
     if freq == "weekly":
         js_day = target.isoweekday() % 7
         return js_day in reminder.get("daysOfWeek", [])
-        
+
     if freq == "interval_days":
         diff = (target - anchor).days
         return diff % int(reminder.get("interval", 1)) == 0
-        
+
     if freq == "interval_months":
         if target.day != anchor.day:
             return False
-        month_diff = (target.year * 12 + target.month) - (anchor.year * 12 + anchor.month)
+        month_diff = (target.year * 12 + target.month) - (
+            anchor.year * 12 + anchor.month
+        )
         return month_diff % int(reminder.get("interval", 1)) == 0
-        
+
     return False
+
 
 class ToolStore:
     def __init__(self):
         self.db = get_db()
 
-    def _get_user_today_utc(self, user_timezone: str = "UTC") -> datetime:
-        """Constructs a UTC datetime representing the start of 'today' in the user's local timezone.
-        Matches backend's Intl.DateTimeFormat logic for streak and schedule alignment.
+    @classmethod
+    def _resolve_tz(cls, user_timezone: str):
+        """
+        Parse a UTC offset string (e.g. '+05:30', '-07:00', '+00:00') into a
+        stdlib timezone object. Falls back to UTC for any unrecognised input.
+        This avoids any dependency on zoneinfo, pytz, or tzdata packages.
         """
         try:
-            tz = ZoneInfo(user_timezone)
+            sign = 1 if user_timezone[0] == "+" else -1
+            h, m = map(int, user_timezone[1:].split(":"))
+            return timezone(timedelta(hours=sign * h, minutes=sign * m))
         except Exception:
-            tz = timezone.utc
-            
+            return timezone.utc
+
+    def _get_user_today_utc(self, user_timezone: str = "UTC") -> datetime:
+        """
+        Calculates the start of 'today' in the user's timezone,
+        then returns that moment as a UTC datetime.
+        Used for streak and schedule alignment.
+        """
+        tz = self._resolve_tz(user_timezone)
+
+        # Get the current time in the user's timezone
         now_user = datetime.now(tz)
-        return datetime(
-            now_user.year, now_user.month, now_user.day,
-            tzinfo=timezone.utc
-        )
+        # Create a localized datetime for the start of the user's current day
+        local_today = now_user.replace(hour=0, minute=0, second=0, microsecond=0)
+        # Convert to UTC
+        return local_today.astimezone(timezone.utc)
 
     def _format_time_for_user(self, dt: datetime, user_timezone: str = "UTC") -> str:
         """Formats a real UTC datetime into a human-readable local time string for the user's timezone."""
         if not dt:
             return "N/A"
         try:
-            # Ensure dt has UTC tzinfo if it's naive
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
-            
-            tz = ZoneInfo(user_timezone)
+
+            tz = self._resolve_tz(user_timezone)
             local_dt = dt.astimezone(tz)
-            return local_dt.strftime("%Y-%m-%d %H:%M")
-        except Exception:
-            return dt.strftime("%Y-%m-%d %H:%M (UTC)")
+            return local_dt.strftime("%Y-%m-%d %H:%M:%S")
+        except Exception as e:
+            logger.error(f"[_format_time_for_user] Failed to localize {dt!r} to tz={user_timezone!r}: {e}")
+            return dt.strftime("%Y-%m-%d %H:%M:%S (UTC)")
+
+    def _get_time_only(self, dt: datetime, user_timezone: str = "UTC") -> str:
+        """Helper to get just the HH:MM:SS part of a localized datetime."""
+        formatted = self._format_time_for_user(dt, user_timezone)
+        if " " in formatted:
+            return formatted.split(" ")[1]
+        return formatted
 
     def _to_obj_id(self, id_str: str) -> Optional[PyObjectId]:
         """Safe wrapper to convert string to PyObjectId."""
@@ -99,13 +123,13 @@ class ToolStore:
         except Exception:
             return None
 
-    def _serialize_doc(self, doc: dict, keep_id: bool = False) -> dict:
-        """Helper to serialize MongoDB documents, joined categories, and handle _id."""
+    def _serialize_doc(self, doc: dict, user_timezone: str = "UTC", keep_id: bool = False) -> dict:
+        """Helper to serialize MongoDB documents, joined categories, and handle _id.
+        Hydrates all UTC datetimes to the user's local timezone.
+        """
         if not doc:
             return None
 
-        # Create a shallow copy to avoid destroying the original MongoDB document 
-        # which might be needed for further processing in the caller (e.g. ID lookups).
         doc = doc.copy()
 
         if keep_id and "_id" in doc:
@@ -114,7 +138,27 @@ class ToolStore:
         if "_id" in doc:
             del doc["_id"]
 
-        # Serialize categories array to comma-separated string
+        tz = self._resolve_tz(user_timezone)
+
+        def _hydrate_and_serialize(val):
+            if isinstance(val, datetime):
+                try:
+                    if val.tzinfo is None:
+                        val = val.replace(tzinfo=timezone.utc)
+                    # Convert to user's local timezone for the agent to see "wall clock" time
+                    local_val = val.astimezone(tz)
+                    return serialize_datetime(local_val)
+                except Exception:
+                    return serialize_datetime(val)
+            elif isinstance(val, PyObjectId):
+                return str(val)
+            elif isinstance(val, dict):
+                return {k: _hydrate_and_serialize(v) for k, v in val.items()}
+            elif isinstance(val, list):
+                return [_hydrate_and_serialize(i) for i in val]
+            return val
+
+        # Handle top-level category joins
         if "categories" in doc:
             if isinstance(doc["categories"], list) and doc["categories"]:
                 doc["categories"] = ", ".join(doc["categories"])
@@ -129,16 +173,11 @@ class ToolStore:
             else:
                 doc["categories"] = doc["category"]
 
-        for key, value in doc.items():
-            if isinstance(value, datetime):
-                doc[key] = serialize_datetime(value)
-            elif isinstance(value, PyObjectId):
-                doc[key] = str(value)
-
-        return doc
+        # Apply hydration and serialization to all fields
+        return {k: _hydrate_and_serialize(v) for k, v in doc.items()}
 
     async def get_product_by_id(
-        self, product_id: str, user_id: str = None
+        self, product_id: str, user_id: str = None, user_timezone: str = "UTC"
     ) -> Optional[Dict[str, Any]]:
         """Fetch a single manufacturer product by its SKU, optionally enforcing ownership."""
         query = {"productId": product_id}
@@ -146,7 +185,7 @@ class ToolStore:
             query["createdBy"] = self._to_obj_id(user_id)
 
         product = await self.db["products"].find_one(query)
-        return self._serialize_doc(product, keep_id=False)
+        return self._serialize_doc(product, user_timezone=user_timezone, keep_id=False)
 
     async def list_products(
         self,
@@ -155,6 +194,7 @@ class ToolStore:
         limit: int = 10,
         sort_by: str = "name",
         order: str = "asc",
+        user_timezone: str = "UTC",
     ) -> List[Dict[str, Any]]:
         """List manufacturer products with batch counts."""
         sort_order = 1 if order == "asc" else -1
@@ -187,14 +227,14 @@ class ToolStore:
 
         serialized = []
         for p in products:
-            p_doc = self._serialize_doc(p, keep_id=False)
+            p_doc = self._serialize_doc(p, user_timezone=user_timezone, keep_id=False)
             p_doc["batchCount"] = counts_map.get(p["productId"], 0)
             serialized.append(p_doc)
 
         return serialized
 
     async def search_products(
-        self, user_id: str, query: str = None, categories: List[str] = None
+        self, user_id: str, query: str = None, categories: List[str] = None, user_timezone: str = "UTC"
     ) -> List[Dict[str, Any]]:
         """Search manufacturer products."""
         filter_query = {"createdBy": self._to_obj_id(user_id)}
@@ -239,7 +279,7 @@ class ToolStore:
 
         serialized = []
         for p in products:
-            p_doc = self._serialize_doc(p, keep_id=False)
+            p_doc = self._serialize_doc(p, user_timezone=user_timezone, keep_id=False)
             p_doc["batchCount"] = counts_map.get(p["productId"], 0)
             serialized.append(p_doc)
 
@@ -252,11 +292,12 @@ class ToolStore:
         limit: int = 10,
         sort_by: str = "createdAt",
         order: str = "desc",
+        user_timezone: str = "UTC",
     ) -> List[Dict[str, Any]]:
         """List manufacturer production batches with scan counts."""
         u_id = self._to_obj_id(user_id)
         sort_order = -1 if order == "desc" else 1
-        
+
         cursor = (
             self.db["batches"]
             .find({"createdBy": u_id})
@@ -265,7 +306,7 @@ class ToolStore:
             .limit(limit)
         )
         batches = await cursor.to_list(length=limit)
-        
+
         if not batches:
             return []
 
@@ -275,19 +316,23 @@ class ToolStore:
             {"$match": {"batch": {"$in": batch_ids}}},
             {"$group": {"_id": "$batch", "count": {"$sum": 1}}},
         ]
-        scan_counts = await self.db["scans"].aggregate(scan_pipeline).to_list(length=len(batch_ids))
+        scan_counts = (
+            await self.db["scans"]
+            .aggregate(scan_pipeline)
+            .to_list(length=len(batch_ids))
+        )
         counts_map = {str(item["_id"]): item["count"] for item in scan_counts}
 
         serialized = []
         for b in batches:
-            b_doc = self._serialize_doc(b, keep_id=False)
+            b_doc = self._serialize_doc(b, user_timezone=user_timezone, keep_id=False)
             b_doc["totalScans"] = counts_map.get(str(b["_id"]), 0)
             serialized.append(b_doc)
-            
+
         return serialized
 
     async def search_batches(
-        self, user_id: str, query: str = None, categories: List[str] = None
+        self, user_id: str, query: str = None, categories: List[str] = None, user_timezone: str = "UTC"
     ) -> List[Dict[str, Any]]:
         """Search manufacturer batches with scan counts."""
         u_id = self._to_obj_id(user_id)
@@ -320,28 +365,32 @@ class ToolStore:
 
         cursor = self.db["batches"].find(filter_query).limit(20)
         batches = await cursor.to_list(length=20)
-        
+
         if not batches:
             return []
-            
+
         batch_ids = [b["_id"] for b in batches]
         scan_pipeline = [
             {"$match": {"batch": {"$in": batch_ids}}},
             {"$group": {"_id": "$batch", "count": {"$sum": 1}}},
         ]
-        scan_counts = await self.db["scans"].aggregate(scan_pipeline).to_list(length=len(batch_ids))
+        scan_counts = (
+            await self.db["scans"]
+            .aggregate(scan_pipeline)
+            .to_list(length=len(batch_ids))
+        )
         counts_map = {str(item["_id"]): item["count"] for item in scan_counts}
 
         serialized = []
         for b in batches:
-            b_doc = self._serialize_doc(b, keep_id=False)
+            b_doc = self._serialize_doc(b, user_timezone=user_timezone, keep_id=False)
             b_doc["totalScans"] = counts_map.get(str(b["_id"]), 0)
             serialized.append(b_doc)
-            
+
         return serialized
 
     async def get_batch_details(
-        self, batch_number: str, user_id: str = None
+        self, batch_number: str, user_id: str = None, user_timezone: str = "UTC"
     ) -> Optional[Dict[str, Any]]:
         """Fetch detailed manufacturer batch info and linked product info with ownership verification."""
         query = {"batchNumber": batch_number}
@@ -353,7 +402,7 @@ class ToolStore:
             return None
 
         # Fetch linked product info by productId and owner
-        product_info = await self.get_product_by_id(batch["productId"], user_id=user_id)
+        product_info = await self.get_product_by_id(batch["productId"], user_id=user_id, user_timezone=user_timezone)
 
         # Fetch recent alerts
         alerts_cursor = (
@@ -375,7 +424,7 @@ class ToolStore:
         scan_cursor = self.db.scans.aggregate(scan_pipeline)
         scan_counts = {str(item["_id"]): item["count"] async for item in scan_cursor}
 
-        serialized_batch = self._serialize_doc(batch, keep_id=False)
+        serialized_batch = self._serialize_doc(batch, user_timezone=user_timezone, keep_id=False)
         serialized_batch["productDetails"] = product_info
         serialized_batch["scanCounts"] = scan_counts
         serialized_batch["recentAlerts"] = [
@@ -419,20 +468,25 @@ class ToolStore:
             {"_id": {"$in": batch_ids}},
             {"isRecalled": 1, "isOnBlockchain": 1},
         )
-        batches_info = {str(b["_id"]): b for b in await batches_cursor.to_list(length=len(batch_ids))}
+        batches_info = {
+            str(b["_id"]): b
+            for b in await batches_cursor.to_list(length=len(batch_ids))
+        }
 
         # Prescription Labels Lookup
         all_presc_ids = []
         for i in items:
             all_presc_ids.extend(i.get("prescriptionIds", []))
-        
+
         presc_labels = {}
         if all_presc_ids:
             presc_cursor = self.db["prescriptions"].find(
-                {"_id": {"$in": all_presc_ids}},
-                {"label": 1}
+                {"_id": {"$in": all_presc_ids}}, {"label": 1}
             )
-            presc_labels = {str(p["_id"]): p["label"] for p in await presc_cursor.to_list(length=len(all_presc_ids))}
+            presc_labels = {
+                str(p["_id"]): p["label"]
+                for p in await presc_cursor.to_list(length=len(all_presc_ids))
+            }
 
         # Live Scan Counts Logic Sync with cabinet.controller.ts
         scan_pairs = []
@@ -443,30 +497,43 @@ class ToolStore:
                     scan_pairs.append({"batch": i["batchId"], "unitIndex": unit_idx})
                 except Exception:
                     pass
-        
+
         counts_map = {}
         if scan_pairs:
-            scan_counts = await self.db["scans"].aggregate([
-                {"$match": {"$or": scan_pairs}},
-                {"$group": {"_id": {"batch": "$batch", "unit": "$unitIndex"}, "count": {"$sum": 1}}}
-            ]).to_list(length=len(scan_pairs))
+            scan_counts = (
+                await self.db["scans"]
+                .aggregate(
+                    [
+                        {"$match": {"$or": scan_pairs}},
+                        {
+                            "$group": {
+                                "_id": {"batch": "$batch", "unit": "$unitIndex"},
+                                "count": {"$sum": 1},
+                            }
+                        },
+                    ]
+                )
+                .to_list(length=len(scan_pairs))
+            )
             for c in scan_counts:
                 counts_map[f"{str(c['_id']['batch'])}:{c['_id']['unit']}"] = c["count"]
 
         serialized = []
         for i in items:
-            i_doc = self._serialize_doc(i, keep_id=True)
-            
+            i_doc = self._serialize_doc(i, user_timezone=user_timezone, keep_id=True)
+
             # Enrich Recall & Blockchain
             b_id_str = str(i.get("batchId"))
             b_info = batches_info.get(b_id_str, {})
             i_doc["status"] = "RECALLED" if b_info.get("isRecalled") else "Active"
             i_doc["blockchainVerified"] = b_info.get("isOnBlockchain", False)
-            
+
             # Enrich Prescription Labels
             p_ids = [str(pid) for pid in i.get("prescriptionIds", [])]
-            i_doc["prescriptionLabels"] = [presc_labels.get(pid, "Unknown") for pid in p_ids if pid in presc_labels]
-            
+            i_doc["prescriptionLabels"] = [
+                presc_labels.get(pid, "Unknown") for pid in p_ids if pid in presc_labels
+            ]
+
             # Enrich Live Scan Count
             if i.get("batchId") and i.get("salt") and ":" in i["salt"]:
                 unit_idx = i["salt"].split(":")[1]
@@ -474,20 +541,29 @@ class ToolStore:
                 i_doc["liveScanCount"] = counts_map.get(count_key, 0)
             # Enrich isDoseDoneToday (FIX-001)
             start_of_today_utc = self._get_user_today_utc(user_timezone)
-            logs_today_count = await self.db["dosage_logs"].count_documents({
-                "cabinetItemId": i["_id"],
-                "timestamp": {"$gte": start_of_today_utc}
-            })
-            reminders_today = [r for r in i.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+            logs_today_count = await self.db["dosage_logs"].count_documents(
+                {"cabinetItemId": i["_id"], "timestamp": {"$gte": start_of_today_utc}}
+            )
+            reminders_today = [
+                r
+                for r in i.get("reminderTimes", [])
+                if is_occurrence_on_day(r, start_of_today_utc)
+            ]
             reminders_count = len(reminders_today)
-            i_doc["isDoseDoneToday"] = reminders_count > 0 and logs_today_count >= reminders_count
+            i_doc["isDoseDoneToday"] = (
+                reminders_count > 0 and logs_today_count >= reminders_count
+            )
 
             serialized.append(i_doc)
 
         return serialized
 
     async def search_cabinet_items(
-        self, user_id: str, query: str = None, categories: List[str] = None, user_timezone: str = "UTC"
+        self,
+        user_id: str,
+        query: str = None,
+        categories: List[str] = None,
+        user_timezone: str = "UTC",
     ) -> List[Dict[str, Any]]:
         """Search user's cabinet items with full enrichment."""
         u_id = self._to_obj_id(user_id)
@@ -527,50 +603,67 @@ class ToolStore:
         batch_ids = [i["batchId"] for i in items if i.get("batchId")]
         batches_info = {}
         if batch_ids:
-            batches_cursor = self.db["batches"].find({"_id": {"$in": batch_ids}}, {"isRecalled": 1, "isOnBlockchain": 1})
-            batches_info = {str(b["_id"]): b for b in await batches_cursor.to_list(length=len(batch_ids))}
+            batches_cursor = self.db["batches"].find(
+                {"_id": {"$in": batch_ids}}, {"isRecalled": 1, "isOnBlockchain": 1}
+            )
+            batches_info = {
+                str(b["_id"]): b
+                for b in await batches_cursor.to_list(length=len(batch_ids))
+            }
 
         all_presc_ids = []
         for i in items:
             all_presc_ids.extend(i.get("prescriptionIds", []))
-        
+
         presc_labels = {}
         if all_presc_ids:
-            presc_cursor = self.db["prescriptions"].find({"_id": {"$in": all_presc_ids}}, {"label": 1})
-            presc_labels = {str(p["_id"]): p["label"] for p in await presc_cursor.to_list(length=len(all_presc_ids))}
+            presc_cursor = self.db["prescriptions"].find(
+                {"_id": {"$in": all_presc_ids}}, {"label": 1}
+            )
+            presc_labels = {
+                str(p["_id"]): p["label"]
+                for p in await presc_cursor.to_list(length=len(all_presc_ids))
+            }
 
         serialized = []
         for i in items:
-            i_doc = self._serialize_doc(i, keep_id=True)
+            i_doc = self._serialize_doc(i, user_timezone=user_timezone, keep_id=True)
             b_id_str = str(i.get("batchId"))
             b_info = batches_info.get(b_id_str, {})
             i_doc["status"] = "RECALLED" if b_info.get("isRecalled") else "Active"
             i_doc["blockchainVerified"] = b_info.get("isOnBlockchain", False)
             p_ids = [str(pid) for pid in i.get("prescriptionIds", [])]
-            i_doc["prescriptionLabels"] = [presc_labels.get(pid, "Unknown") for pid in p_ids if pid in presc_labels]
-            
+            i_doc["prescriptionLabels"] = [
+                presc_labels.get(pid, "Unknown") for pid in p_ids if pid in presc_labels
+            ]
+
             # Enrich isDoseDoneToday (FIX-001)
             start_of_today_utc = self._get_user_today_utc(user_timezone)
-            logs_today_count = await self.db["dosage_logs"].count_documents({
-                "cabinetItemId": i["_id"],
-                "timestamp": {"$gte": start_of_today_utc}
-            })
-            reminders_today = [r for r in i.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+            logs_today_count = await self.db["dosage_logs"].count_documents(
+                {"cabinetItemId": i["_id"], "timestamp": {"$gte": start_of_today_utc}}
+            )
+            reminders_today = [
+                r
+                for r in i.get("reminderTimes", [])
+                if is_occurrence_on_day(r, start_of_today_utc)
+            ]
             reminders_count = len(reminders_today)
-            i_doc["isDoseDoneToday"] = reminders_count > 0 and logs_today_count >= reminders_count
+            i_doc["isDoseDoneToday"] = (
+                reminders_count > 0 and logs_today_count >= reminders_count
+            )
 
             serialized.append(i_doc)
 
         return serialized
 
-    async def get_user_profile(self, user_id: str) -> Optional[Dict[str, Any]]:
+    async def get_user_profile(self, user_id: str, user_timezone: str = "UTC") -> Optional[Dict[str, Any]]:
         """Fetch user profile excluding password and sensitive fields."""
         user = await self.db["users"].find_one({"_id": self._to_obj_id(user_id)})
         if not user:
             return None
-
+ 
         # Standard serialization
-        profile = self._serialize_doc(user, keep_id=True)
+        profile = self._serialize_doc(user, user_timezone=user_timezone, keep_id=True)
         if "password" in profile:
             del profile["password"]
 
@@ -604,6 +697,7 @@ class ToolStore:
         quantity: int = None,
         doctor_name: str = None,
         notes: str = None,
+        user_timezone: str = "UTC",
     ) -> bool:
         """Manually add a medicine to the user's cabinet with explicit schema enforced."""
         u_id = self._to_obj_id(user_id)
@@ -612,18 +706,25 @@ class ToolStore:
 
         # Generate slug-based productId matching backend's generateIdSlug(name)
         import re as _re
-        product_id = _re.sub(r'^-+|-+$', '', _re.sub(r'[^a-z0-9]+', '-', name.lower().strip()))
+
+        product_id = _re.sub(
+            r"^-+|-+$", "", _re.sub(r"[^a-z0-9]+", "-", name.lower().strip())
+        )
 
         # Parse expiry date if provided
         parsed_expiry = None
         if expiry_date:
             try:
+                tz = self._resolve_tz(user_timezone)
                 if "T" in expiry_date:
-                    parsed_expiry = datetime.fromisoformat(
-                        expiry_date.replace("Z", "+00:00")
-                    )
+                    dt = datetime.fromisoformat(expiry_date.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=tz)
+                    parsed_expiry = dt.astimezone(timezone.utc)
                 else:
-                    parsed_expiry = datetime.strptime(expiry_date, "%Y-%m-%d")
+                    # Simple date string, assume midnight local time
+                    dt = datetime.strptime(expiry_date, "%Y-%m-%d").replace(tzinfo=tz)
+                    parsed_expiry = dt.astimezone(timezone.utc)
             except Exception:
                 pass
 
@@ -663,15 +764,26 @@ class ToolStore:
         return bool(result.inserted_id)
 
     async def update_cabinet_item(
-        self, item_id: str, user_id: str, updates: Dict[str, Any]
+        self, item_id: str, user_id: str, updates: Dict[str, Any], user_timezone: str = "UTC"
     ) -> bool:
         """Update an existing medicine in the user's cabinet."""
-        item = await self.db["cabinet_items"].find_one({"_id": self._to_obj_id(item_id), "userId": self._to_obj_id(user_id)})
+        item = await self.db["cabinet_items"].find_one(
+            {"_id": self._to_obj_id(item_id), "userId": self._to_obj_id(user_id)}
+        )
         if not item:
             return False
 
         if not item.get("isUserAdded"):
-            for field in ["name", "brand", "expiryDate", "batchNumber", "batchId", "productId", "salt", "isUserAdded"]:
+            for field in [
+                "name",
+                "brand",
+                "expiryDate",
+                "batchNumber",
+                "batchId",
+                "productId",
+                "salt",
+                "isUserAdded",
+            ]:
                 updates.pop(field, None)
         else:
             for field in ["productId", "salt", "isUserAdded"]:
@@ -697,16 +809,10 @@ class ToolStore:
         url = f"{settings.BACKEND_URL}/api/cabinet/refresh-streak/{item_id}"
         headers = {
             "X-Internal-Secret": settings.INTERNAL_API_KEY,
-            "x-timezone": user_timezone
+            "x-timezone": user_timezone,
         }
         try:
             async with httpx.AsyncClient() as client:
-                # Note: This is an internal call. Backend refreshStreakHandler handles auth via secret or skip
-                # Actually, our backend router uses 'authenticate' middleware. 
-                # We should use the internal secret or provide a way to skip auth.
-                # Since we are an agent, we don't have the user's JWT here easily.
-                # RELIABILITY FIX: I added 'X-Internal-Secret' but backend router needs to support it.
-                # I will update backend router later to allow internal secret for this specific route.
                 response = await client.post(url, headers=headers, timeout=5.0)
                 if response.status_code == 200:
                     return response.json().get("streak", 0)
@@ -714,20 +820,23 @@ class ToolStore:
             print(f"Failed to sync streak with backend: {e}")
         return 0
 
-    async def mark_dose_taken(self, item_id: str, user_id: str, user_timezone: str = "UTC") -> dict:
+    async def mark_dose_taken(
+        self, item_id: str, user_id: str, user_timezone: str = "UTC"
+    ) -> dict:
         """Decrement currentQuantity for a medicine and log a dosage event.
         Returns a dict with success flag, currentQuantity, currentStreak, and isDoseDoneToday."""
         obj_id = self._to_obj_id(item_id)
         u_id = self._to_obj_id(user_id)
-        item = await self.db["cabinet_items"].find_one(
-            {"_id": obj_id, "userId": u_id}
-        )
+        item = await self.db["cabinet_items"].find_one({"_id": obj_id, "userId": u_id})
         if not item or item.get("currentQuantity", 0) <= 0:
             return {"success": False, "reason": "no_stock"}
 
         # Recency Check (5 minutes double-click prevention)
         if item.get("lastDoseTaken"):
-            time_since_last_dose = (datetime.now(timezone.utc) - item["lastDoseTaken"].replace(tzinfo=timezone.utc)).total_seconds()
+            time_since_last_dose = (
+                datetime.now(timezone.utc)
+                - item["lastDoseTaken"].replace(tzinfo=timezone.utc)
+            ).total_seconds()
             if time_since_last_dose < 300:
                 return {"success": False, "reason": "recent_dose"}
 
@@ -737,56 +846,78 @@ class ToolStore:
         # Atomic Update
         result = await self.db["cabinet_items"].update_one(
             {"_id": obj_id},
-            {"$inc": {"currentQuantity": -decrement}, "$set": {"updatedAt": datetime.now(timezone.utc), "lastDoseTaken": now_utc}},
+            {
+                "$inc": {"currentQuantity": -decrement},
+                "$set": {
+                    "updatedAt": datetime.now(timezone.utc),
+                    "lastDoseTaken": now_utc,
+                },
+            },
         )
         if result.modified_count == 0:
             return {"success": False, "reason": "update_failed"}
 
         # Create a dosage log
+        # Compute punctuality in user's local time
+        tz = self._resolve_tz(user_timezone)
+        now_user = datetime.now(tz)
         was_punctual = False
-        now_utc = datetime.now(timezone.utc)
-        
-        # Logic Parity: Check punctuality against reminderTimes (FIX-003)
         WINDOW_MINUTES = 180
+        
         reminders = item.get("reminderTimes", [])
         if reminders:
-            reminders_today = [r for r in reminders if is_occurrence_on_day(r, now_utc)]
+            # Anchor occurrence check in user's local date
+            reminders_today = [r for r in reminders if is_occurrence_on_day(r, now_user)]
             for r in reminders_today:
                 r_time = r.get("time")
                 try:
                     if isinstance(r_time, datetime):
-                        h, m = r_time.hour, r_time.minute
+                        # reminderTimes are stored in UTC, convert to local for comparison
+                        if r_time.tzinfo is None:
+                            r_time = r_time.replace(tzinfo=timezone.utc)
+                        local_r_time = r_time.astimezone(tz)
+                        h, m = local_r_time.hour, local_r_time.minute
                     elif "T" in str(r_time):
                         dt = datetime.fromisoformat(str(r_time).replace("Z", "+00:00"))
-                        h, m = dt.hour, dt.minute
+                        local_r_time = dt.astimezone(tz)
+                        h, m = local_r_time.hour, local_r_time.minute
                     else:
                         h, m = map(int, str(r_time).split(":"))
-                    scheduled = now_utc.replace(hour=h, minute=m, second=0, microsecond=0)
-                    diff_mins = abs((now_utc - scheduled).total_seconds()) / 60
+                    
+                    # Construct scheduled time for today in local timezone
+                    scheduled_local = now_user.replace(
+                        hour=h, minute=m, second=0, microsecond=0
+                    )
+                    diff_mins = abs((now_user - scheduled_local).total_seconds()) / 60
                     if diff_mins <= WINDOW_MINUTES:
                         was_punctual = True
                         break
                 except Exception:
                     pass
 
-        await self.db["dosage_logs"].insert_one({
-            "cabinetItemId": obj_id,
-            "userId": u_id,
-            "timestamp": now_utc,
-            "doseAmount": item.get("dosage", 1),
-            "wasPunctual": was_punctual,
-        })
+        await self.db["dosage_logs"].insert_one(
+            {
+                "cabinetItemId": obj_id,
+                "userId": u_id,
+                "timestamp": now_utc,
+                "doseAmount": item.get("dosage", 1),
+                "wasPunctual": was_punctual,
+            }
+        )
 
         # Sync with backend to refresh streak (FIX-002)
         current_streak = await self._sync_streak(item_id, user_timezone)
 
         # Compute isDoseDoneToday
         start_of_today_utc = self._get_user_today_utc(user_timezone)
-        logs_today = await self.db["dosage_logs"].count_documents({
-            "cabinetItemId": obj_id,
-            "timestamp": {"$gte": start_of_today_utc}
-        })
-        reminders_today = [r for r in item.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+        logs_today = await self.db["dosage_logs"].count_documents(
+            {"cabinetItemId": obj_id, "timestamp": {"$gte": start_of_today_utc}}
+        )
+        reminders_today = [
+            r
+            for r in item.get("reminderTimes", [])
+            if is_occurrence_on_day(r, start_of_today_utc)
+        ]
         reminders_count = len(reminders_today)
         is_done_today = reminders_count > 0 and logs_today >= reminders_count
 
@@ -799,7 +930,9 @@ class ToolStore:
             "isDoseDoneToday": is_done_today,
         }
 
-    async def undo_dose(self, item_id: str, user_id: str, user_timezone: str = "UTC") -> bool:
+    async def undo_dose(
+        self, item_id: str, user_id: str, user_timezone: str = "UTC"
+    ) -> bool:
         """Revert the last recorded dose log: restore inventory and delete the log."""
         u_id = self._to_obj_id(user_id)
         obj_id = self._to_obj_id(item_id)
@@ -817,10 +950,18 @@ class ToolStore:
         if not latest_log:
             return False
 
-        previous_log_cursor = self.db["dosage_logs"].find(
-            {"cabinetItemId": obj_id, "userId": u_id, "_id": {"$ne": latest_log["_id"]}},
-            sort=[("timestamp", -1)]
-        ).limit(1)
+        previous_log_cursor = (
+            self.db["dosage_logs"]
+            .find(
+                {
+                    "cabinetItemId": obj_id,
+                    "userId": u_id,
+                    "_id": {"$ne": latest_log["_id"]},
+                },
+                sort=[("timestamp", -1)],
+            )
+            .limit(1)
+        )
         previous_log = None
         async for log in previous_log_cursor:
             previous_log = log
@@ -828,7 +969,7 @@ class ToolStore:
 
         await self.db["dosage_logs"].delete_one({"_id": latest_log["_id"]})
         dose_amount = latest_log.get("doseAmount", 1)
-        
+
         update_set = {"updatedAt": datetime.now(timezone.utc)}
         if previous_log:
             update_set["lastDoseTaken"] = previous_log["timestamp"]
@@ -864,10 +1005,14 @@ class ToolStore:
         # Parse HH:MM time into a full datetime stored as Actual UTC (matching frontend)
         try:
             h, m = map(int, time.split(":"))
-            tz = ZoneInfo(user_timezone)
+            tz = self._resolve_tz(user_timezone)
             now_user = datetime.now(tz)
+            
             # Create a localized datetime for "Today" at the requested time
+            # We anchor it to the user's "Today" so that if the time is 08:00 AM,
+            # it's correctly mapped to the UTC equivalent of THAT day.
             local_dt = now_user.replace(hour=h, minute=m, second=0, microsecond=0)
+            
             # Convert to UTC for storage
             reminder_dt = local_dt.astimezone(timezone.utc)
         except Exception:
@@ -883,12 +1028,15 @@ class ToolStore:
 
         result = await self.db["cabinet_items"].update_one(
             {"_id": obj_id, "userId": u_id},
-            {"$push": {"reminderTimes": reminder}, "$set": {"updatedAt": datetime.now(timezone.utc)}},
+            {
+                "$push": {"reminderTimes": reminder},
+                "$set": {"updatedAt": datetime.now(timezone.utc)},
+            },
         )
         return result.modified_count > 0
 
     async def remove_reminder_from_cabinet_item(
-        self, item_id: str, user_id: str, reminder_index: int
+        self, item_id: str, user_id: str, reminder_index: int, user_timezone: str = "UTC"
     ) -> bool:
         """Remove a reminder from reminderTimes by its 0-based index."""
         u_id = self._to_obj_id(user_id)
@@ -911,12 +1059,15 @@ class ToolStore:
         )
         await self.db["cabinet_items"].update_one(
             {"_id": obj_id},
-            {"$pull": {"reminderTimes": None}, "$set": {"updatedAt": datetime.now(timezone.utc)}},
+            {
+                "$pull": {"reminderTimes": None},
+                "$set": {"updatedAt": datetime.now(timezone.utc)},
+            },
         )
         return True
 
     async def list_prescriptions(
-        self, user_id: str, skip: int = 0, limit: int = 20
+        self, user_id: str, skip: int = 0, limit: int = 20, user_timezone: str = "UTC"
     ) -> List[Dict[str, Any]]:
         """List user's prescriptions."""
         cursor = (
@@ -927,10 +1078,10 @@ class ToolStore:
             .limit(limit)
         )
         prescriptions = await cursor.to_list(length=limit)
-        return [self._serialize_doc(p, keep_id=True) for p in prescriptions]
+        return [self._serialize_doc(p, user_timezone=user_timezone, keep_id=True) for p in prescriptions]
 
     async def get_prescription(
-        self, prescription_id: str, user_id: str
+        self, prescription_id: str, user_id: str, user_timezone: str = "UTC"
     ) -> Optional[Dict[str, Any]]:
         """Get a single prescription to access its URL."""
         p = await self.db["prescriptions"].find_one(
@@ -939,21 +1090,28 @@ class ToolStore:
                 "userId": self._to_obj_id(user_id),
             }
         )
-        return self._serialize_doc(p, keep_id=True)
+        return self._serialize_doc(p, user_timezone=user_timezone, keep_id=True)
 
     async def search_prescriptions_content(
-        self, user_id: str, query: str
+        self, user_id: str, query: str, user_timezone: str = "UTC"
     ) -> List[Dict[str, Any]]:
         """
         Regex-based search across all user prescriptions directly in MongoDB.
         Reliability fix for O(N) scaling issues in ai-service/tools.py.
         """
-        cursor = self.db["prescriptions"].find(
-            {"userId": self._to_obj_id(user_id), "content": {"$regex": query, "$options": "i"}}
-        ).limit(31)
-        
+        cursor = (
+            self.db["prescriptions"]
+            .find(
+                {
+                    "userId": self._to_obj_id(user_id),
+                    "content": {"$regex": query, "$options": "i"},
+                }
+            )
+            .limit(31)
+        )
+
         results = await cursor.to_list(length=31)
-        return [self._serialize_doc(r, keep_id=True) for r in results]
+        return [self._serialize_doc(r, user_timezone=user_timezone, keep_id=True) for r in results]
 
     async def get_scan_geography(
         self,
@@ -962,24 +1120,28 @@ class ToolStore:
         to_date: str = None,
         product_id: str = None,
         batch_number: str = None,
+        user_timezone: str = "UTC",
     ) -> List[Dict[str, Any]]:
         """Get geographic scan distribution for manufacturer with filtered depth."""
         match_query = {"manufacturer": self._to_obj_id(user_id)}
 
         # Add date range filter
         date_filter = {}
+        tz = self._resolve_tz(user_timezone)
         if from_date:
             try:
-                date_filter["$gte"] = datetime.fromisoformat(
-                    from_date.replace("Z", "+00:00")
-                )
+                dt = datetime.fromisoformat(from_date.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=tz)
+                date_filter["$gte"] = dt.astimezone(timezone.utc)
             except Exception:
                 pass
         if to_date:
             try:
-                date_filter["$lte"] = datetime.fromisoformat(
-                    to_date.replace("Z", "+00:00")
-                )
+                dt = datetime.fromisoformat(to_date.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=tz)
+                date_filter["$lte"] = dt.astimezone(timezone.utc)
             except Exception:
                 pass
 
@@ -1020,24 +1182,28 @@ class ToolStore:
         to_date: str = None,
         product_id: str = None,
         batch_number: str = None,
+        user_timezone: str = "UTC",
     ) -> List[Dict[str, Any]]:
         """Get suspicious scan patterns (multiple visitors per unit) with filtered depth."""
         match_query = {"manufacturer": self._to_obj_id(user_id)}
 
         # Add date range filter
         date_filter = {}
+        tz = self._resolve_tz(user_timezone)
         if from_date:
             try:
-                date_filter["$gte"] = datetime.fromisoformat(
-                    from_date.replace("Z", "+00:00")
-                )
+                dt = datetime.fromisoformat(from_date.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=tz)
+                date_filter["$gte"] = dt.astimezone(timezone.utc)
             except Exception:
                 pass
         if to_date:
             try:
-                date_filter["$lte"] = datetime.fromisoformat(
-                    to_date.replace("Z", "+00:00")
-                )
+                dt = datetime.fromisoformat(to_date.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=tz)
+                date_filter["$lte"] = dt.astimezone(timezone.utc)
             except Exception:
                 pass
 
@@ -1095,7 +1261,12 @@ class ToolStore:
     # --- View Data & Dashboard Aggregators (Shifted from ChatStore & Enhanced) ---
 
     async def get_view_data(
-        self, route: str, user_id: str, role: str, params: dict = None, user_timezone: str = "UTC"
+        self,
+        route: str,
+        user_id: str,
+        role: str,
+        params: dict = None,
+        user_timezone: str = "UTC",
     ) -> str:
         """Centralized aggregator for view-specific data digests, mimicking frontend fetching."""
         params = params or {}
@@ -1110,21 +1281,25 @@ class ToolStore:
                 return await self.get_customer_dashboard_data(user_id, user_timezone)
 
             if route == "/customer/prescriptions":
-                return await self.get_customer_prescriptions_data(user_id)
+                return await self.get_customer_prescriptions_data(user_id, user_timezone)
 
             if route.startswith("/customer/cabinet/"):
                 identifier = unquote(route.split("/")[-1])
                 if identifier and identifier != "cabinet":
-                    return await self.get_cabinet_item_summary(identifier, user_id, user_timezone)
+                    return await self.get_cabinet_item_summary(
+                        identifier, user_id, user_timezone
+                    )
 
             if route == "/manufacturer":
-                return await self.get_manufacturer_dashboard_data(user_id, user_timezone)
+                return await self.get_manufacturer_dashboard_data(
+                    user_id, user_timezone
+                )
 
             if route == "/manufacturer/batches":
-                return await self.get_manufacturer_batches_data(user_id)
+                return await self.get_manufacturer_batches_data(user_id, user_timezone)
 
             if route == "/manufacturer/products":
-                return await self.get_manufacturer_products_data(user_id)
+                return await self.get_manufacturer_products_data(user_id, user_timezone)
 
             if route.startswith("/manufacturer/batches/"):
                 identifier = unquote(route.split("/")[-1])
@@ -1132,7 +1307,7 @@ class ToolStore:
                     return "You are on the Batch Enrollment page. I can help you with regulatory naming, batch sizing, or salt derivation logic."
                 if identifier and identifier != "batches":
                     return await self.get_batch_summary_by_id_or_number(
-                        identifier, user_id
+                        identifier, user_id, user_timezone
                     )
 
             if route.startswith("/manufacturer/products/"):
@@ -1141,25 +1316,25 @@ class ToolStore:
                     return "You are in the Product Catalog editor. Tell me about the medication's composition or brand to help you register it."
                 if identifier and identifier != "products":
                     return await self.get_product_summary_by_id_or_code(
-                        identifier, user_id
+                        identifier, user_id, user_timezone
                     )
 
             if route == "/manufacturer/analytics":
-                return await self.get_manufacturer_analytics_summary(user_id, params)
+                return await self.get_manufacturer_analytics_summary(user_id, params, user_timezone)
 
             if route == "/manufacturer/analytics/scans":
-                return await self.get_manufacturer_analytics_deep_dive(user_id, params)
+                return await self.get_manufacturer_analytics_deep_dive(user_id, params, user_timezone)
 
             if route.endswith("/notifications"):
-                return await self.get_notifications_summary(user_id)
+                return await self.get_notifications_summary(user_id, user_timezone)
 
             if route == "/verify":
                 # Situational Hand-off Logic: check params, then persistent activeData
                 salt = params.get("salt") or params.get("id")
-                
+
                 # If cleared from URL, look in the persistent active_data provided by AgentContext
                 # 'context' is passed in higher-level but we are inside get_view_data
-                # We need to ensure tools.py passes the full context if possible, 
+                # We need to ensure tools.py passes the full context if possible,
                 # or main.py merges it into params.
                 if not salt and params.get("active_data"):
                     salt = params["active_data"].get("salt")
@@ -1174,7 +1349,9 @@ class ToolStore:
         except Exception as e:
             return f"Error gathering situational view data: {str(e)}"
 
-    async def get_manufacturer_dashboard_data(self, user_id: str, user_timezone: str = "UTC") -> str:
+    async def get_manufacturer_dashboard_data(
+        self, user_id: str, user_timezone: str = "UTC"
+    ) -> str:
         """Aggregates metrics and recent activity for the manufacturer dashboard."""
         u_id = self._to_obj_id(user_id)
 
@@ -1210,7 +1387,9 @@ class ToolStore:
         if notifications:
             for n in notifications:
                 n_type = n.get("type", "alert").replace("_", " ").title()
-                timestamp = self._format_time_for_user(n.get("createdAt"), user_timezone)
+                timestamp = self._format_time_for_user(
+                    n.get("createdAt"), user_timezone
+                )
                 summary.append(
                     f"- **[{n_type}]** {n.get('title')}: {n.get('message')} ({timestamp})"
                 )
@@ -1219,7 +1398,9 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_customer_dashboard_data(self, user_id: str, user_timezone: str = "UTC") -> str:
+    async def get_customer_dashboard_data(
+        self, user_id: str, user_timezone: str = "UTC"
+    ) -> str:
         """Aggregates overview data for the customer 'My Medicines' dashboard."""
         u_id = self._to_obj_id(user_id)
         total_items = await self.db.cabinet_items.count_documents({"userId": u_id})
@@ -1232,25 +1413,30 @@ class ToolStore:
         # Backend Alignment: Expiring Soon (7 days)
         now_utc = datetime.now(timezone.utc)
         one_week_later = now_utc + timedelta(days=7)
-        expiring_soon = await self.db.cabinet_items.count_documents({
-            "userId": u_id,
-            "expiryDate": {"$lte": one_week_later}
-        })
+        expiring_soon = await self.db.cabinet_items.count_documents(
+            {"userId": u_id, "expiryDate": {"$lte": one_week_later}}
+        )
 
         # Backend Alignment: Scheduled Today (Items with at least one reminder)
         # Fix: Start of today in user's timezone
         start_of_today_utc = self._get_user_today_utc(user_timezone)
 
-        scheduled_today = await self.db.cabinet_items.count_documents({
-            "userId": u_id,
-            "reminderTimes.0": {"$exists": True}
-        })# Get max streak
-        max_streak_doc = await self.db.cabinet_items.find({"userId": u_id}).sort("currentStreak", -1).limit(1).to_list(length=1)
+        scheduled_today = await self.db.cabinet_items.count_documents(
+            {"userId": u_id, "reminderTimes.0": {"$exists": True}}
+        )  # Get max streak
+        max_streak_doc = (
+            await self.db.cabinet_items.find({"userId": u_id})
+            .sort("currentStreak", -1)
+            .limit(1)
+            .to_list(length=1)
+        )
         max_streak = max_streak_doc[0].get("currentStreak", 0) if max_streak_doc else 0
 
         # Optimized Recall Check: Only check batches associated with THIS user's cabinet
         # 1. Get unique batch IDs from user's verified items
-        user_batch_ids = await self.db.cabinet_items.distinct("batchId", {"userId": u_id, "isUserAdded": False, "batchId": {"$ne": None}})
+        user_batch_ids = await self.db.cabinet_items.distinct(
+            "batchId", {"userId": u_id, "isUserAdded": False, "batchId": {"$ne": None}}
+        )
         # 2. Count how many of those specific batches are recalled
         recall_warnings = 0
         if user_batch_ids:
@@ -1266,10 +1452,9 @@ class ToolStore:
         # Count items with ALL today's doses already completed (isDoseDoneToday logic)
         # Approximate: count items that have logs today >= number of reminders.
         # For the dashboard summary we use a lightweight heuristic: items with at least one log today.
-        doses_logged_today = await self.db.dosage_logs.count_documents({
-            "userId": u_id,
-            "timestamp": {"$gte": start_of_today_utc}
-        })
+        doses_logged_today = await self.db.dosage_logs.count_documents(
+            {"userId": u_id, "timestamp": {"$gte": start_of_today_utc}}
+        )
 
         summary = [
             "## My Medicines Dashboard Overview",
@@ -1293,7 +1478,7 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_customer_prescriptions_data(self, user_id: str) -> str:
+    async def get_customer_prescriptions_data(self, user_id: str, user_timezone: str = "UTC") -> str:
         """Aggregates overview data for the customer Prescriptions page."""
         u_id = self._to_obj_id(user_id)
         total_items = await self.db.prescriptions.count_documents({"userId": u_id})
@@ -1319,9 +1504,9 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_manufacturer_batches_data(self, user_id: str) -> str:
+    async def get_manufacturer_batches_data(self, user_id: str, user_timezone: str = "UTC") -> str:
         """Returns a digest of production batches with real-time scan volume (FIX-003)."""
-        batches = await self.list_batches(user_id, limit=20)
+        batches = await self.list_batches(user_id, limit=20, user_timezone=user_timezone)
 
         summary = ["## Production Batches List"]
         if not batches:
@@ -1349,9 +1534,9 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_manufacturer_products_data(self, user_id: str) -> str:
+    async def get_manufacturer_products_data(self, user_id: str, user_timezone: str = "UTC") -> str:
         """Returns a digest of the manufacturer's product catalog."""
-        products = await self.list_products(user_id, limit=20)
+        products = await self.list_products(user_id, limit=20, user_timezone=user_timezone)
 
         summary = ["## Product Catalog Management"]
         if not products:
@@ -1415,10 +1600,10 @@ class ToolStore:
         return "\n".join(summary)
 
     async def get_batch_summary_by_id_or_number(
-        self, identifier: str, user_id: str
+        self, identifier: str, user_id: str, user_timezone: str = "UTC"
     ) -> str:
         """Fetch and format batch summary for view data using either _id or batchNumber."""
-        
+
         # Safeguard: Detect 'wrong' IDs like null/undefined
         if identifier in ["null", "undefined"]:
             return "The identifier is wrong (null/undefined). Please provide a valid Batch Number or ID."
@@ -1439,7 +1624,7 @@ class ToolStore:
             return f"Synchronized with batch route, but identifier '{identifier}' was not found."
 
         # Re-use the detailed fetch logic with owner verification
-        details = await self.get_batch_details(batch["batchNumber"], user_id=user_id)
+        details = await self.get_batch_details(batch["batchNumber"], user_id=user_id, user_timezone=user_timezone)
         if not details:
             return f"Failed to retrieve details for batch {identifier}."
 
@@ -1463,7 +1648,7 @@ class ToolStore:
         return "\n".join(summary)
 
     async def get_product_summary_by_id_or_code(
-        self, identifier: str, user_id: str
+        self, identifier: str, user_id: str, user_timezone: str = "UTC"
     ) -> str:
         """Fetch and format product summary for view data using either _id or productId."""
 
@@ -1471,7 +1656,7 @@ class ToolStore:
         if identifier in ["null", "undefined"]:
             return "The identifier is wrong (null/undefined). Please provide a valid Product ID or SKU."
 
-        u_id = PyObjectId(user_id)
+        u_id = self._to_obj_id(user_id)
         product = await self.db.products.find_one(
             {"productId": identifier, "createdBy": u_id}
         )
@@ -1485,6 +1670,11 @@ class ToolStore:
 
         if not product:
             return f"Synchronized with product route, but identifier '{identifier}' was not found."
+
+        # Use get_product_by_id for hydrated result
+        hydrated = await self.get_product_by_id(product["productId"], user_id, user_timezone)
+        if hydrated:
+            product = hydrated
 
         # Enrich with batch count
         batch_count = await self.db.batches.count_documents(
@@ -1503,57 +1693,83 @@ class ToolStore:
 
         return "\n".join(summary)
 
-    async def get_upcoming_doses_summary(self, user_id: str, user_timezone: str = "UTC") -> str:
+    async def get_upcoming_doses_summary(
+        self, user_id: str, user_timezone: str = "UTC"
+    ) -> str:
         """Dashboard-style summary of upcoming medication doses."""
         u_id = self._to_obj_id(user_id)
-        active_items = await self.db["cabinet_items"].find({
-            "userId": u_id,
-            "status": "active",
-            "reminderTimes.0": {"$exists": True}
-        }).to_list(length=50)
+        active_items = (
+            await self.db["cabinet_items"]
+            .find(
+                {
+                    "userId": u_id,
+                    "status": "active",
+                    "reminderTimes.0": {"$exists": True},
+                }
+            )
+            .to_list(length=50)
+        )
 
         if not active_items:
             return "No upcoming doses scheduled."
 
-        now_utc = datetime.now(timezone.utc)
+        tz = self._resolve_tz(user_timezone)
+        now_user = datetime.now(tz)
         start_of_day = self._get_user_today_utc(user_timezone)
         end_of_day = start_of_day + timedelta(days=1, microseconds=-1)
-
+ 
         upcoming = []
         for item in active_items:
             reminders = item.get("reminderTimes", [])
             if not reminders:
                 continue
-
-            logs_today_count = await self.db["dosage_logs"].count_documents({
-                "cabinetItemId": item["_id"],
-                "timestamp": {"$gte": start_of_day, "$lte": end_of_day}
-            })
-
+ 
+            logs_today_count = await self.db["dosage_logs"].count_documents(
+                {
+                    "cabinetItemId": item["_id"],
+                    "timestamp": {"$gte": start_of_day, "$lte": end_of_day},
+                }
+            )
+ 
             for r in reminders:
-                check_date = now_utc
+                check_date = now_user
                 found = False
                 iterations = 0
-
+ 
                 while not found and iterations < 90:
                     if is_occurrence_on_day(r, check_date):
                         r_time = r.get("time")
                         try:
                             if isinstance(r_time, datetime):
-                                h, m = r_time.hour, r_time.minute
+                                if r_time.tzinfo is None:
+                                    r_time = r_time.replace(tzinfo=timezone.utc)
+                                local_r_time = r_time.astimezone(tz)
+                                h, m = local_r_time.hour, local_r_time.minute
                             elif "T" in str(r_time):
-                                dt = datetime.fromisoformat(str(r_time).replace("Z", "+00:00"))
-                                h, m = dt.hour, dt.minute
+                                dt = datetime.fromisoformat(
+                                    str(r_time).replace("Z", "+00:00")
+                                )
+                                local_r_time = dt.astimezone(tz)
+                                h, m = local_r_time.hour, local_r_time.minute
                             else:
                                 h, m = map(int, str(r_time).split(":"))
                         except Exception:
                             h, m = 0, 0
-                            
-                        scheduled = check_date.replace(hour=h, minute=m, second=0, microsecond=0)
-                        is_today = check_date.date() == now_utc.date()
-
+ 
+                        scheduled_local = check_date.replace(
+                            hour=h, minute=m, second=0, microsecond=0
+                        )
+                        # Scheduled UTC is what we use for global sorting/formatting
+                        scheduled_utc = scheduled_local.astimezone(timezone.utc)
+                        is_today = check_date.date() == now_user.date()
+ 
                         if is_today:
-                            reminders_today = [rm for rm in reminders if is_occurrence_on_day(rm, now_utc)]
+                            reminders_today = [
+                                rm
+                                for rm in reminders
+                                if is_occurrence_on_day(rm, now_user)
+                            ]
+
                             # Sort by time
                             def get_mins(rm):
                                 rt = rm.get("time")
@@ -1561,12 +1777,15 @@ class ToolStore:
                                     if isinstance(rt, datetime):
                                         return rt.hour * 60 + rt.minute
                                     if "T" in str(rt):
-                                        dt = datetime.fromisoformat(str(rt).replace("Z", "+00:00"))
+                                        dt = datetime.fromisoformat(
+                                            str(rt).replace("Z", "+00:00")
+                                        )
                                         return dt.hour * 60 + dt.minute
                                     h2, m2 = map(int, str(rt).split(":"))
                                     return h2 * 60 + m2
                                 except Exception:
                                     return 0
+
                             reminders_today.sort(key=get_mins)
 
                             index = -1
@@ -1579,24 +1798,28 @@ class ToolStore:
                                 check_date = check_date + timedelta(days=1)
                                 iterations += 1
                                 continue
-                            
-                            is_missed = scheduled < now_utc
-                            upcoming.append({
-                                "scheduledTime": scheduled,
-                                "name": item["name"],
-                                "brand": item.get("brand", "N/A"),
-                                "isMissed": is_missed,
-                                "mealContext": r.get("mealContext", "No context"),
-                            })
+
+                            is_missed = scheduled_local < now_user
+                            upcoming.append(
+                                {
+                                    "scheduledTime": scheduled_utc,
+                                    "name": item["name"],
+                                    "brand": item.get("brand", "N/A"),
+                                    "isMissed": is_missed,
+                                    "mealContext": r.get("mealContext", "No context"),
+                                }
+                            )
                             found = True
                         else:
-                            upcoming.append({
-                                "scheduledTime": scheduled,
-                                "name": item["name"],
-                                "brand": item.get("brand", "N/A"),
-                                "isMissed": False,
-                                "mealContext": r.get("mealContext", "No context"),
-                            })
+                            upcoming.append(
+                                {
+                                    "scheduledTime": scheduled_utc,
+                                    "name": item["name"],
+                                    "brand": item.get("brand", "N/A"),
+                                    "isMissed": False,
+                                    "mealContext": r.get("mealContext", "No context"),
+                                }
+                            )
                             found = True
                     else:
                         check_date = check_date + timedelta(days=1)
@@ -1606,19 +1829,24 @@ class ToolStore:
             return "No upcoming doses scheduled."
 
         upcoming.sort(key=lambda x: x["scheduledTime"])
-        
+
         summary = ["## Upcoming Medication Schedule"]
         for u in upcoming[:10]:
             status = "[Missed]" if u["isMissed"] else "Upcoming"
             display_time = self._format_time_for_user(u["scheduledTime"], user_timezone)
-            summary.append(f"- **{display_time} (Local)**: {u['name']} ({u['brand']}) - {status} [{u['mealContext']}]")
+            summary.append(
+                f"- **{display_time} (Local)**: {u['name']} ({u['brand']}) - {status} [{u['mealContext']}]"
+            )
 
         return "\n".join(summary)
 
-    async def get_cabinet_item_summary(self, identifier: str, user_id: str, user_timezone: str = "UTC") -> str:
+    async def get_cabinet_item_summary(
+        self, identifier: str, user_id: str, user_timezone: str = "UTC"
+    ) -> str:
         """Fetch and format detailed summary for a specific cabinet item."""
+        logger.info(f"[get_cabinet_item_summary] identifier={identifier!r} user_timezone={user_timezone!r}")
         u_id = self._to_obj_id(user_id)
-        
+
         # Detect malformed identifier
         if identifier in ["null", "undefined"]:
             return "Identifier is wrong (null/undefined). Please provide a valid Cabinet Item ID."
@@ -1632,23 +1860,28 @@ class ToolStore:
         # Fetch batch and scan context
         batch_info = await self.db["batches"].find_one(
             {"batchNumber": item.get("batchNumber")},
-            {"isRecalled": 1, "isOnBlockchain": 1, "productName": 1}
+            {"isRecalled": 1, "isOnBlockchain": 1, "productName": 1},
         )
-        
+
         status = "RECALLED" if batch_info and batch_info.get("isRecalled") else "Active"
         verified = batch_info.get("isOnBlockchain", False) if batch_info else False
 
         dosage_display = item.get("dosage", "N/A")
         unit = item.get("unit", "pills") or "pills"
-        dosage_str = f"{dosage_display} {unit}" if dosage_display not in (None, "N/A") else "N/A"
+        dosage_str = (
+            f"{dosage_display} {unit}" if dosage_display not in (None, "N/A") else "N/A"
+        )
 
         # Compute isDoseDoneToday for the detail view
         start_of_today_utc = self._get_user_today_utc(user_timezone)
-        logs_today = await self.db["dosage_logs"].count_documents({
-            "cabinetItemId": item["_id"],
-            "timestamp": {"$gte": start_of_today_utc}
-        })
-        reminders_today = [r for r in item.get("reminderTimes", []) if is_occurrence_on_day(r, start_of_today_utc)]
+        logs_today = await self.db["dosage_logs"].count_documents(
+            {"cabinetItemId": item["_id"], "timestamp": {"$gte": start_of_today_utc}}
+        )
+        reminders_today = [
+            r
+            for r in item.get("reminderTimes", [])
+            if is_occurrence_on_day(r, start_of_today_utc)
+        ]
         reminders_count = len(reminders_today)
         is_done_today = reminders_count > 0 and logs_today >= reminders_count
 
@@ -1688,44 +1921,62 @@ class ToolStore:
                 r_time = r.get("time")
                 try:
                     if isinstance(r_time, datetime):
-                        time_str = self._format_time_for_user(r_time, user_timezone).split(" ")[1]
+                        # _format_time_for_user returns "YYYY-MM-DD HH:MM:SS" localized
+                        time_str = self._get_time_only(r_time, user_timezone)
                     elif r_time and "T" in str(r_time):
                         dt = datetime.fromisoformat(str(r_time).replace("Z", "+00:00"))
-                        time_str = self._format_time_for_user(dt, user_timezone).split(" ")[1]
+                        time_str = self._get_time_only(dt, user_timezone)
                     else:
                         time_str = str(r_time)
                 except Exception:
                     time_str = str(r_time)
 
-                freq = freq_labels.get(r.get("frequencyType", "daily"), r.get("frequencyType", "daily"))
-                meal = meal_labels.get(r.get("mealContext", "no_preference"), "No preference")
+                freq = freq_labels.get(
+                    r.get("frequencyType", "daily"), r.get("frequencyType", "daily")
+                )
+                meal = meal_labels.get(
+                    r.get("mealContext", "no_preference"), "No preference"
+                )
                 interval = r.get("interval", 1)
                 days = r.get("daysOfWeek", [])
-                
+
                 freq_detail = freq
                 if r.get("frequencyType") == "weekly" and days:
                     day_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
                     freq_detail = f"Weekly ({', '.join(day_names[d] for d in days if 0 <= d <= 6)})"
                 elif r.get("frequencyType") in ("interval_days", "interval_months"):
-                    unit_label = "day" if r.get("frequencyType") == "interval_days" else "month"
+                    unit_label = (
+                        "day" if r.get("frequencyType") == "interval_days" else "month"
+                    )
                     freq_detail = f"Every {interval} {unit_label}(s)"
 
                 summary.append(f"- **[{idx}]** {time_str} — {freq_detail} — {meal}")
         else:
-            summary.append("\n### Reminders\n- No reminders set yet. Use `add_reminder` to schedule one.")
+            summary.append(
+                "\n### Reminders\n- No reminders set yet. Use `add_reminder` to schedule one."
+            )
 
         return "\n".join(summary)
 
-    async def list_notifications(self, user_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+    async def list_notifications(
+        self, user_id: str, limit: int = 20, user_timezone: str = "UTC"
+    ) -> List[Dict[str, Any]]:
         """Fetch raw notification list for the user."""
         u_id = self._to_obj_id(user_id)
-        cursor = self.db["notifications"].find({"user": u_id}).sort("createdAt", -1).limit(limit)
+        cursor = (
+            self.db["notifications"]
+            .find({"user": u_id})
+            .sort("createdAt", -1)
+            .limit(limit)
+        )
         results = await cursor.to_list(length=limit)
-        return [self._serialize_doc(r) for r in results]
+        return [self._serialize_doc(r, user_timezone=user_timezone) for r in results]
 
-    async def get_notifications_summary(self, user_id: str, user_timezone: str = "UTC") -> str:
+    async def get_notifications_summary(
+        self, user_id: str, user_timezone: str = "UTC"
+    ) -> str:
         """Aggregate summary of user notifications with localized timestamps."""
-        notifications = await self.list_notifications(user_id, limit=5)
+        notifications = await self.list_notifications(user_id, limit=5, user_timezone=user_timezone)
         if not notifications:
             return "No notifications found."
 
@@ -1733,8 +1984,10 @@ class ToolStore:
         for n in notifications:
             timestamp = self._format_time_for_user(n.get("createdAt"), user_timezone)
             status = " [Unread]" if not n.get("isRead") else ""
-            summary.append(f"- **{n.get('title')}**: {n.get('message')} ({timestamp}){status}")
-        
+            summary.append(
+                f"- **{n.get('title')}**: {n.get('message')} ({timestamp}){status}"
+            )
+
         return "\n".join(summary)
 
     async def get_all_categories(self, user_id: str) -> List[str]:
@@ -1750,22 +2003,23 @@ class ToolStore:
         categories = await self.get_all_categories(user_id)
         if not categories:
             return "No categories defined. Suggest the manufacturer create one in the Dashboard."
-        
+
         summary = ["## Available Product Categories"]
         for cat in sorted(categories):
             summary.append(f"- {cat}")
-            
+
         return "\n".join(summary)
+
     async def get_manufacturer_analytics_summary(
-        self, user_id: str, params: dict = None
+        self, user_id: str, params: dict = None, user_timezone: str = "UTC"
     ) -> str:
         """Aggregates geographic and threat intelligence into a situational summary for the main analytics page."""
         params = params or {}
         u_id = self._to_obj_id(user_id)
 
         # Get top-level summaries
-        geo = await self.get_scan_geography(user_id, **params)
-        threats = await self.get_threat_data(user_id, **params)
+        geo = await self.get_scan_geography(user_id, user_timezone=user_timezone, **params)
+        threats = await self.get_threat_data(user_id, user_timezone=user_timezone, **params)
 
         # Add Timeline Analytics (Scan volume over 30 days)
         now = datetime.now()
@@ -1780,7 +2034,9 @@ class ToolStore:
             },
             {
                 "$group": {
-                    "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$createdAt"}},
+                    "_id": {
+                        "$dateToString": {"format": "%Y-%m-%d", "date": "$createdAt"}
+                    },
                     "count": {"$sum": 1},
                 }
             },
@@ -1792,15 +2048,19 @@ class ToolStore:
 
         if timeline:
             total_30d = sum(t["count"] for t in timeline)
-            summary.append(f"- **Total Scan Activity (Last 30 Days):** {total_30d} Scans")
+            summary.append(
+                f"- **Total Scan Activity (Last 30 Days):** {total_30d} Scans"
+            )
             peak = max(timeline, key=lambda x: x["count"])
-            summary.append(f"- **Peak Activity Day:** {peak['_id']} ({peak['count']} scans)")
+            summary.append(
+                f"- **Peak Activity Day:** {peak['_id']} ({peak['count']} scans)"
+            )
 
         if threats:
             summary.append(f"\n### Cloned Unit Threats ({len(threats)})")
             for t in threats[:3]:
                 summary.append(
-                    f"- **Batch {t['batchNumber']}**: Unit #{t['unit']+1} has {t['visitorCount']} unique visitors"
+                    f"- **Batch {t['batchNumber']}**: Unit #{t['unit'] + 1} has {t['visitorCount']} unique visitors"
                 )
 
         if geo:
@@ -1814,10 +2074,11 @@ class ToolStore:
         return "\n".join(summary)
 
     async def get_manufacturer_analytics_deep_dive(
-        self, user_id: str, params: dict = None
+        self, user_id: str, params: dict = None, user_timezone: str = "UTC"
     ) -> str:
         """Situational summary for the detailed scans analysis page filtered by batch."""
         params = params or {}
+        user_timezone = user_timezone or "UTC"
         batch_number = params.get("batchNumber")
 
         if not batch_number:
@@ -1829,7 +2090,9 @@ class ToolStore:
             {"batchNumber": batch_number, "createdBy": u_id}
         )
         if not batch:
-            return f"Error: Batch '{batch_number}' not found in your production records."
+            return (
+                f"Error: Batch '{batch_number}' not found in your production records."
+            )
 
         # Stats for this specific batch
         total_scans = await self.db.scans.count_documents({"batch": batch["_id"]})

@@ -7,9 +7,10 @@ from models import PyObjectId
 
 def serialize_datetime(dt: Any) -> str:
     """
-    Serialize a datetime object into an ISO 8601 string with a 'Z' suffix
-    to explicitly denote UTC time, satisfying frontend standard parsing.
-    Handles naive datetimes by assuming UTC.
+    Serialize a datetime object into an ISO 8601 string.
+    - Naive datetimes: Assumed UTC, returned with 'Z'.
+    - Aware UTC datetimes: Returned with 'Z'.
+    - Other aware datetimes: Returned with ISO offset (e.g., +05:30) to preserve localization for the agent.
     """
     if isinstance(dt, str):
         try:
@@ -21,16 +22,19 @@ def serialize_datetime(dt: Any) -> str:
             return dt
 
     if not isinstance(dt, datetime):
-        # Fallback just in case
         return str(dt)
-        
-    # If naive (no tzinfo), assume UTC
+
+    # If naive (no tzinfo), assume UTC and return with 'Z'
     if dt.tzinfo is None:
         return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-        
-    # If aware, convert to UTC first
-    dt_utc = dt.astimezone(timezone.utc)
-    return dt_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    # If already UTC aware, return with 'Z' for frontend/storage compatibility
+    if dt.tzinfo == timezone.utc:
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    # For other localized zones, use isoformat to preserve the offset
+    # This ensures the AI agent sees the user's "wall clock" time correctly.
+    return dt.isoformat(timespec="milliseconds")
 
 
 class CustomJSONEncoder(json.JSONEncoder):

@@ -82,7 +82,7 @@ class Agent:
 
         return {"messages": messages}
 
-    async def astream_events(self, input_payload: Dict[str, Any], version: str = "v2"):
+    async def astream_events(self, input_payload: Dict[str, Any], version: str = "v2", config: Dict[str, Any] = None):
         """
         Streams execution events from the underlying agent asynchronously.
         """
@@ -95,7 +95,7 @@ class Agent:
             runnable_input = self._prepare_input(input_text, chat_history)
 
         async for event in self.runnable.astream_events(
-            runnable_input, version=version
+            runnable_input, version=version, config=config
         ):
             yield event
 

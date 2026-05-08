@@ -91,7 +91,9 @@ class ChatService:
 
             # Bind fresh context to the tools instance
             user_timezone = ctx.get("timezone", "UTC")
-            local_time_str = ctx.get("current_time", datetime.now(timezone.utc).isoformat())
+            local_time_str = ctx.get(
+                "current_time", datetime.now(timezone.utc).isoformat()
+            )
 
             self.tools_instance.current_route = route
             self.tools_instance.query_params = query_params
@@ -101,7 +103,7 @@ class ChatService:
             context_blocks = [
                 f"<current_route>{route}</current_route>",
                 f"<user_local_time>{local_time_str}</user_local_time>",
-                f"<user_timezone>{user_timezone}</user_timezone>"
+                f"<user_timezone>{user_timezone}</user_timezone>",
             ]
             if query_params:
                 context_blocks.append(
@@ -111,8 +113,10 @@ class ChatService:
                 context_blocks.append(
                     f"<active_data_summary>\n{json.dumps(active_data, indent=2)}\n</active_data_summary>"
                 )
-            
-            logger.info(f"Situational Context for session {session_id}: {context_blocks}")
+
+            logger.info(
+                f"Situational Context for session {session_id}: {context_blocks}"
+            )
 
             ui_context_msg = (
                 "### SESSION SITUATIONAL CONTEXT ###\n"
@@ -163,7 +167,7 @@ class ChatService:
 
             # We use the instance agent which is configured for this specific request/user
             async for event in self.agent.astream_events(
-                {"messages": messages}, version="v2"
+                {"messages": messages}, version="v2", config={"recursion_limit": 50}
             ):
                 event_type = event["event"]
                 run_id = event.get("run_id")
@@ -384,6 +388,7 @@ class ChatService:
                             user_id=self.user_id,
                             role=self.role,
                             params=context.get("params"),
+                            user_timezone=context.get("timezone", "UTC"),
                         )
                         if view_data and not view_data.startswith("Error"):
                             # Truncate to avoid burning tokens

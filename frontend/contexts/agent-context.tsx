@@ -89,16 +89,27 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
   const [isLoadingMoreSessions, setIsLoadingMoreSessions] = useState(false);
   const [activeData, setActiveData] = useState<any>(null);
 
-  const situationalContext = React.useMemo(
-    () => ({
+  // Compute the browser's UTC offset as a +HH:MM / -HH:MM string.
+  // Using a numeric offset avoids IANA timezone name issues (e.g. "Asia/Calcutta"
+  // is not recognised by the Windows zoneinfo database).
+  const getUtcOffset = () => {
+    const offsetMins = -new Date().getTimezoneOffset(); // IST = +330
+    const sign = offsetMins >= 0 ? "+" : "-";
+    const abs = Math.abs(offsetMins);
+    const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+    const mm = String(abs % 60).padStart(2, "0");
+    return `${sign}${hh}:${mm}`;
+  };
+
+  const situationalContext = React.useMemo(() => {
+    return {
       route: pathname,
       params: Object.fromEntries(searchParams.entries()),
       active_data: activeData,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezone: getUtcOffset(),
       current_time: new Date().toLocaleString(),
-    }),
-    [pathname, searchParams, activeData],
-  );
+    };
+  }, [pathname, searchParams, activeData]);
 
   const isSubmittingRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -479,7 +490,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         const mergedContext = {
           ...situationalContext,
           ...(context || {}),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          timezone: getUtcOffset(),
           current_time: new Date().toLocaleString(),
         };
 
@@ -506,7 +517,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         const mergedContext = {
           ...situationalContext,
           ...(context || {}),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          timezone: getUtcOffset(),
           current_time: new Date().toLocaleString(),
         };
 
@@ -624,7 +635,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         const mergedContext = {
           ...situationalContext,
           ...(context || {}),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          timezone: getUtcOffset(),
           current_time: new Date().toLocaleString(),
         };
 
@@ -685,7 +696,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         const mergedContext = {
           ...situationalContext,
           ...(context || {}),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          timezone: getUtcOffset(),
           current_time: new Date().toLocaleString(),
         };
 

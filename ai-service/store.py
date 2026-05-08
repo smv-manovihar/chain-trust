@@ -383,16 +383,17 @@ class ChatStore:
             },
         )
         if result.modified_count > 0:
-            print(f"[Cleanup] Repaired {result.modified_count} interrupted generation tasks.")
+            print(
+                f"[Cleanup] Repaired {result.modified_count} interrupted generation tasks."
+            )
 
     # --- View Data & Dashboard Aggregators ---
 
     async def get_view_data(
-        self, route: str, user_id: str, role: str, params: dict = None
+        self, route: str, user_id: str, role: str, params: dict = None, user_timezone: str = "UTC"
     ) -> str:
         """Centralized aggregator for view-specific data digests, delegating to tool_store."""
-        return await tool_store.get_view_data(route, user_id, role, params)
-
+        return await tool_store.get_view_data(route, user_id, role, params, user_timezone)
 
     async def update_prescription(
         self, prescription_id: str, content: str, status: str = "completed"
@@ -401,7 +402,7 @@ class ChatStore:
         try:
             # Ensure content is always a string to prevent MongoDB from storing BinData
             safe_content = str(content) if content is not None else ""
-            
+
             result = await self.db.prescriptions.update_one(
                 {"_id": PyObjectId(prescription_id)},
                 {

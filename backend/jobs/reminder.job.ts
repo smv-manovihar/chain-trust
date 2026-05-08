@@ -16,13 +16,17 @@ import { wasRecentlyNotified } from '../utils/job.utils.js';
  * Includes a safety check to ensure the user wasn't already notified 
  * (e.g., if multiple crons triggered or server restarted).
  */
-async function executeReminder(item: any, user: any, reminder: any, leadTime: number) {
+async function executeReminder(item: any, user: any, reminder: any, leadTime: number, now: Date) {
     try {
         const rDate = new Date(reminder.time);
         const scheduledTime = `${rDate.getUTCHours().toString().padStart(2, '0')}:${rDate.getUTCMinutes().toString().padStart(2, '0')}`;
-
+        const scheduledDate = now.toISOString().split('T')[0];
+ 
         // SAFETY: Deduplicate one last time before sending
-        if (await wasRecentlyNotified(item.userId, item._id, 'dose_reminder', 1, { 'metadata.scheduledTime': scheduledTime })) {
+        if (await wasRecentlyNotified(item.userId, item._id, 'dose_reminder', 1, { 
+            'metadata.scheduledTime': scheduledTime,
+            'metadata.scheduledDate': scheduledDate 
+        })) {
             return;
         }
 
@@ -51,6 +55,7 @@ async function executeReminder(item: any, user: any, reminder: any, leadTime: nu
                 cabinetItemId: item._id,
                 medicineName: item.name,
                 scheduledTime: scheduledTime,
+                scheduledDate: scheduledDate,
                 leadTimeApplied: leadTime
             }
         });
@@ -100,13 +105,17 @@ export const initReminderJob = () => {
 
 				// Filter reminders matching current Dispatch window + Frequency Rules
 				const windowReminders = item.reminderTimes?.filter(r => {
+					// Normalize reminder time to the current date for window comparison
 					const rDate = new Date(r.time);
 					const triggerDate = new Date(rDate.getTime() - leadTime * 60 * 1000);
+					
+					// Set to 'now' date part while preserving time
+					triggerDate.setUTCFullYear(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 					
 					// 1. Check Window
 					const IsInWindow = triggerDate >= pastBound && triggerDate <= futureBound;
 					if (!IsInWindow) return false;
-
+ 
 					// 2. Check Frequency Rules (Daily, Weekly, Interval)
 					return isOccurrenceOnDay(r, now);
 				}) || [];
@@ -119,11 +128,11 @@ export const initReminderJob = () => {
 
 						if (delay <= 0) {
 							// Due now or missed: Execute immediately
-							await executeReminder(item, user, reminder, leadTime);
+							await executeReminder(item, user, reminder, leadTime, now);
 						} else {
 							// Future in this window: Schedule for exact precision
 							console.log(`[Jobs] [Reminder] Scheduling ${item.name} for ${new Date(triggerTime).toISOString()} (in ${Math.round(delay/1000)}s)`);
-							setTimeout(() => executeReminder(item, user, reminder, leadTime), delay);
+							setTimeout(() => executeReminder(item, user, reminder, leadTime, now), delay);
 						}
 					}
 				} catch (itemError) {
@@ -178,8 +187,9 @@ export const initMissedDoseJob = () => {
                         const rDate = new Date(reminder.time);
                         const scheduledTime = new Date(windowEnd);
                         scheduledTime.setUTCHours(rDate.getUTCHours(), rDate.getUTCMinutes(), 0, 0);
+                        const scheduledDateString = scheduledTime.toISOString().split('T')[0];
 
-                        if (scheduledTime >= windowStart && scheduledTime <= windowEnd) {
+                        if (scheduledTime > windowStart && scheduledTime <= windowEnd) {
                             const logStart = new Date(scheduledTime.getTime() - 3 * 60 * 60 * 1000);
                             const logEnd = new Date(scheduledTime.getTime() + 3 * 60 * 60 * 1000);
 
@@ -190,7 +200,10 @@ export const initMissedDoseJob = () => {
 
                             if (logCount === 0) {
                                 const timeString = `${rDate.getUTCHours().toString().padStart(2, '0')}:${rDate.getUTCMinutes().toString().padStart(2, '0')}`;
-                                if (await wasRecentlyNotified(item.userId, item._id, 'missed_dose', 1, { 'metadata.scheduledTime': timeString })) {
+                                if (await wasRecentlyNotified(item.userId, item._id, 'missed_dose', 1, { 
+                                    'metadata.scheduledTime': timeString,
+                                    'metadata.scheduledDate': scheduledDateString
+                                })) {
                                     continue;
                                 }
 
@@ -210,7 +223,9 @@ export const initMissedDoseJob = () => {
                                     metadata: {
                                         cabinetItemId: item._id,
                                         medicineName: item.name,
-                                        scheduledTime: timeString
+                                        scheduledTime: timeString,
+                                        scheduledDate: scheduledDateString,
+                                        leadTimeApplied: 0 // Missed dose has no lead time
                                     }
                                 });
 

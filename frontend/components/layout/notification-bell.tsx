@@ -28,11 +28,12 @@ import {
 import { formatDistanceToNow } from "date-fns";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 export function NotificationBell() {
   const pathname = usePathname();
+  const router = useRouter();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
@@ -165,7 +166,13 @@ export function NotificationBell() {
               {notifications.map((notif) => (
                 <div
                   key={notif._id}
-                  onClick={() => !notif.isRead && handleMarkRead(notif._id)}
+                  onClick={async () => {
+                    if (!notif.isRead) await handleMarkRead(notif._id);
+                    if (notif.link) {
+                      router.push(notif.link);
+                      setIsOpen(false);
+                    }
+                  }}
                   className={cn(
                     "flex gap-3 p-4 border-b transition-colors hover:bg-muted/50 cursor-pointer",
                     !notif.isRead
@@ -199,8 +206,9 @@ export function NotificationBell() {
                       <Link
                         href={notif.link}
                         className="inline-flex items-center text-xs text-primary mt-1 hover:underline"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation();
+                          if (!notif.isRead) await handleMarkRead(notif._id);
                           setIsOpen(false);
                         }}
                       >
