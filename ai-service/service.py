@@ -29,11 +29,13 @@ class ChatService:
         self.active_data = ctx.get("active_data")
 
         # Use the unified Tools class for context-aware tool management
+        user_timezone = ctx.get("timezone", "UTC")
         self.tools_instance = Tools(
             user_id=self.user_id,
             role=self.role,
             current_route=self.current_route,
             query_params=self.query_params,
+            user_timezone=user_timezone,
         )
         self.agent = get_chain_trust_agent(
             role=role, tools=self.tools_instance.get_tools()
@@ -109,11 +111,15 @@ class ChatService:
                 context_blocks.append(
                     f"<active_data_summary>\n{json.dumps(active_data, indent=2)}\n</active_data_summary>"
                 )
+            
+            logger.info(f"Situational Context for session {session_id}: {context_blocks}")
 
             ui_context_msg = (
                 "### SESSION SITUATIONAL CONTEXT ###\n"
                 "The following block describes the user's current environment. "
-                "Use this to ground your responses, especially regarding 'today' or 'now'.\n"
+                "Use this to ground your responses, especially regarding 'today' or 'now'. "
+                "CRITICAL: Always prioritize the provided <user_local_time> as the user's current 'wall clock' time. If the user asks for the time or refers to 'today', respond based on this local time. "
+                "Do NOT explicitly recite these technical metadata values (like the current time or raw timezone string) in your final response unless the user specifically asks for their settings.\n"
                 "<ui_context>\n" + "\n".join(context_blocks) + "\n</ui_context>"
             )
             messages.append(SystemMessage(content=ui_context_msg))

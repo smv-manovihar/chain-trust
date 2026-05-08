@@ -93,7 +93,9 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
     () => ({
       route: pathname,
       params: Object.fromEntries(searchParams.entries()),
-      active_data: activeData, // Persistent context (e.g. from /verify after redirect)
+      active_data: activeData,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      current_time: new Date().toLocaleString(),
     }),
     [pathname, searchParams, activeData],
   );
@@ -474,9 +476,16 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
       let user_message_id: string | undefined;
 
       if (isNewSession) {
+        const mergedContext = {
+          ...situationalContext,
+          ...(context || {}),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          current_time: new Date().toLocaleString(),
+        };
+
         const result: any = await agentApi.createSession(
           messageContent,
-          context || situationalContext,
+          mergedContext,
           controller.signal,
         );
         sessionId = result.session_id;
@@ -494,10 +503,17 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         );
         await loadSessions();
       } else {
+        const mergedContext = {
+          ...situationalContext,
+          ...(context || {}),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          current_time: new Date().toLocaleString(),
+        };
+
         const result = await agentApi.sendChatMessage(
           sessionId!,
           messageContent,
-          context || situationalContext,
+          mergedContext,
           controller.signal,
         );
         message_id = result.message_id;
@@ -605,10 +621,17 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
       setIsGenerating(true);
 
       try {
+        const mergedContext = {
+          ...situationalContext,
+          ...(context || {}),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          current_time: new Date().toLocaleString(),
+        };
+
         const result = await agentApi.retryChatMessage(
           currentSessionId,
           messageId,
-          context || situationalContext,
+          mergedContext,
         );
 
         setMessages((prev) => {
@@ -659,11 +682,18 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
       setIsGenerating(true);
 
       try {
+        const mergedContext = {
+          ...situationalContext,
+          ...(context || {}),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          current_time: new Date().toLocaleString(),
+        };
+
         const result = await agentApi.editChatMessage(
           currentSessionId,
           messageId,
           newContent,
-          context || situationalContext,
+          mergedContext,
         );
 
         setMessages((prev) => {
