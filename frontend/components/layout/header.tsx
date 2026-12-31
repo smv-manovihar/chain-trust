@@ -115,7 +115,7 @@ export function Header({ variant = "default" }: HeaderProps = {}) {
               {isLoading ? (
                 <div className="h-10 w-32 bg-muted/50 animate-pulse rounded-full" />
               ) : isAuthenticated && user ? (
-                <UserNav />
+                <UserNav showDashboard />
               ) : (
                 <>
                   <Button

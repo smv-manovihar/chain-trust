@@ -511,7 +511,7 @@ export default function ProductDetailsPage() {
                   <div className="lg:col-span-2 space-y-6 sm:space-y-8">
                     <Card className="p-4 sm:p-8 rounded-[2rem] sm:rounded-3xl border-2 border-border/40 bg-card/40 space-y-8 sm:space-y-12 shadow-sm">
                       <div className="flex items-start gap-4 sm:gap-6 border-b border-border/40 pb-6 sm:pb-8">
-                        <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl sm:rounded-3xl bg-primary/10 flex items-center justify-center text-primary shadow-inner border border-primary/20 shrink-0">
+                        <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl sm:rounded-3xl bg-primary/10 flex items-center justify-center text-primary shrink-0">
                           <Info
                             className="h-7 w-7 sm:h-10 sm:w-10"
                             aria-hidden="true"
@@ -796,7 +796,7 @@ export default function ProductDetailsPage() {
                 <Card className="p-4 sm:p-8 rounded-[2rem] sm:rounded-3xl border-2 border-border/40 bg-card/40 shadow-sm">
                   <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 border-b border-border/40 pb-8 sm:pb-10 mb-8 sm:mb-10">
                     <div className="flex items-center gap-4 sm:gap-6">
-                      <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl sm:rounded-3xl bg-blue-500/10 flex items-center justify-center text-blue-500 shadow-inner border border-blue-500/20 shrink-0">
+                      <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl sm:rounded-3xl bg-blue-500/10 flex items-center justify-center text-blue-500 shrink-0">
                         <ImageIcon
                           className="h-7 w-7 sm:h-10 sm:w-10"
                           aria-hidden="true"
@@ -950,7 +950,7 @@ export default function ProductDetailsPage() {
                   <div className="space-y-6">
                     <Card className="p-4 sm:p-8 rounded-[2rem] sm:rounded-3xl border-2 border-border/40 bg-card/40 space-y-8 shadow-sm">
                       <div className="flex items-start gap-4 sm:gap-6 border-b border-border/40 pb-6 sm:pb-8">
-                        <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl sm:rounded-3xl bg-emerald-500/10 flex items-center justify-center text-emerald-600 shadow-inner border border-emerald-500/20 shrink-0">
+                        <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl sm:rounded-3xl bg-success/10 flex items-center justify-center text-success shrink-0">
                           <ShieldCheck
                             className="h-6 w-6 sm:h-8 sm:w-8"
                             aria-hidden="true"

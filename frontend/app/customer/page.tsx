@@ -167,7 +167,7 @@ export default function CustomerDashboard() {
             </Button>
           </div>
 
-          <div className="space-y-4 flex-1 flex flex-col overflow-y-auto pr-2">
+          <div className="space-y-4 flex-1 flex flex-col overflow-y-auto">
             {medications.length > 0 ? (
               sortedMeds.slice(0, 4).map((med) => {
                 const isRecentlyTaken =

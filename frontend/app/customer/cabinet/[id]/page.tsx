@@ -21,7 +21,9 @@ import {
   ShieldCheck,
   Save,
   Trash2,
+  AlarmClock,
   Bell,
+  CalendarClock,
   ChevronDown,
   ChevronUp,
   CheckCircle2,
@@ -104,6 +106,12 @@ const safeFormatTime = (time: any) => {
   }
 };
 
+const UNITS = ["tablets", "capsules", "pills", "mg", "ml", "doses", "units"];
+
+// Shared look of the small buttons above "Mark as taken"
+const HEADER_ACTION =
+  "h-10 rounded-full border-border bg-muted/40 text-xs font-bold text-foreground/80 hover:bg-muted hover:text-foreground active:scale-95 transition-all";
+
 export default function MedicineDetailPage() {
   const { id } = useParams() as { id: string };
   const router = useRouter();
@@ -155,6 +163,16 @@ export default function MedicineDetailPage() {
   const fetchAbortRef = useRef<AbortController | null>(null);
 
   // Compute isDirty state
+  // Saved units can be typed by hand ("Pills", "drops"), so match without case
+  // and keep an unknown one in the list instead of showing an empty box
+  const selectedUnit =
+    UNITS.find((u) => u === formData.unit.trim().toLowerCase()) ??
+    formData.unit;
+  const unitOptions =
+    !selectedUnit || UNITS.includes(selectedUnit)
+      ? UNITS
+      : [...UNITS, selectedUnit];
+
   const isDirty = useMemo(() => {
     if (!medicine) return false;
 
@@ -880,17 +898,18 @@ export default function MedicineDetailPage() {
         }
         backHref="/customer/cabinet"
         actions={
-          <div className="flex flex-col gap-4 w-full sm:w-[280px]">
+          <div className="flex flex-col gap-3 w-full sm:w-[280px]">
             {/* Secondary Management Row */}
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center gap-2">
               {medicine.lastDoseTaken && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
-                      variant="ghost"
+                      variant="outline"
                       size="icon"
                       onClick={handleUndoDose}
-                      className="rounded-full text-muted-foreground hover:text-destructive hover:bg-destructive/10 h-10 w-10 transition-colors shrink-0"
+                      aria-label="Undo last dose"
+                      className={cn(HEADER_ACTION, "w-10 shrink-0")}
                     >
                       <RotateCcw className="h-4 w-4" aria-hidden="true" />
                     </Button>
@@ -902,7 +921,7 @@ export default function MedicineDetailPage() {
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     onClick={() => {
                       setRefillValue(
                         (medicine?.currentQuantity || 0) +
@@ -910,7 +929,7 @@ export default function MedicineDetailPage() {
                       );
                       setIsRefillDialogOpen(true);
                     }}
-                    className="rounded-full text-muted-foreground hover:text-primary hover:bg-primary/10 h-10 px-4 transition-colors shrink-0 font-black text-xs gap-2"
+                    className={cn(HEADER_ACTION, "flex-1 px-3")}
                   >
                     <Plus className="h-4 w-4" aria-hidden="true" />
                     <span>Refill</span>
@@ -925,21 +944,21 @@ export default function MedicineDetailPage() {
                     variant="outline"
                     onClick={handleToggleStatus}
                     className={cn(
-                      "rounded-full transition-all active:scale-95 shrink-0 px-3 h-10 flex gap-2 border-border/50",
-                      medicine.status === "inactive"
-                        ? "bg-primary/5 text-primary border-primary/20"
-                        : "hover:bg-muted text-muted-foreground",
+                      HEADER_ACTION,
+                      "flex-1 px-3",
+                      medicine.status === "inactive" &&
+                        "border-primary/20 bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary",
                     )}
                   >
                     {medicine.status === "inactive" ? (
                       <>
                         <Eye className="h-4 w-4" aria-hidden="true" />
-                        <span className="font-bold text-xs">Activate</span>
+                        <span>Activate</span>
                       </>
                     ) : (
                       <>
                         <EyeOff className="h-4 w-4" aria-hidden="true" />
-                        <span className="font-bold text-xs">Deactivate</span>
+                        <span>Deactivate</span>
                       </>
                     )}
                   </Button>
@@ -1107,7 +1126,7 @@ export default function MedicineDetailPage() {
           <Card className="p-4 sm:p-6 lg:p-8 rounded-3xl border-border/50 bg-card/50 shadow-sm relative overflow-hidden">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6 sm:mb-8 relative z-10">
               <h2 className="text-xl font-bold flex items-center gap-3">
-                <Bell
+                <CalendarClock
                   className="h-5 w-5 sm:h-6 sm:w-6 text-primary"
                   aria-hidden="true"
                 />
@@ -1236,7 +1255,7 @@ export default function MedicineDetailPage() {
                     <div className="flex items-center justify-between">
                       <div className="space-y-1">
                         <Label className="text-sm font-black text-foreground flex items-center gap-2">
-                          <Bell className="h-4 w-4 text-primary" />
+                          <AlarmClock className="h-4 w-4 text-primary" />
                           Smart Reminders
                         </Label>
                         <p className="text-[10px] font-bold text-muted-foreground opacity-60">
@@ -1562,7 +1581,7 @@ export default function MedicineDetailPage() {
                               Unit
                             </Label>
                             <Select
-                              value={formData.unit}
+                              value={selectedUnit}
                               onValueChange={(val) =>
                                 setFormData((prev) => ({ ...prev, unit: val }))
                               }
@@ -1571,15 +1590,7 @@ export default function MedicineDetailPage() {
                                 <SelectValue placeholder="Unit" />
                               </SelectTrigger>
                               <SelectContent className="rounded-2xl border-border/50">
-                                {[
-                                  "tablets",
-                                  "capsules",
-                                  "pills",
-                                  "mg",
-                                  "ml",
-                                  "doses",
-                                  "units",
-                                ].map((u) => (
+                                {unitOptions.map((u) => (
                                   <SelectItem
                                     key={u}
                                     value={u}
@@ -1605,7 +1616,7 @@ export default function MedicineDetailPage() {
                                 className={cn(
                                   "w-full justify-start text-left font-medium h-12 rounded-full border-border bg-muted/30 focus:ring-primary/20",
                                   !medicine.isUserAdded &&
-                                    "opacity-80 cursor-not-allowed bg-muted/50",
+                                    "disabled:opacity-100 bg-muted/50",
                                   !formData.expiryDate &&
                                     "text-muted-foreground",
                                 )}
@@ -1674,7 +1685,7 @@ export default function MedicineDetailPage() {
 
                         <div className="pt-6 border-t border-border/50">
                           <div className="flex items-center gap-3 mb-6">
-                            <div className="h-10 w-10 rounded-xl bg-orange-500/10 flex items-center justify-center text-orange-600 shadow-sm border border-orange-500/20">
+                            <div className="h-10 w-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary">
                               <Bell className="h-5 w-5" aria-hidden="true" />
                             </div>
                             <div>
@@ -1716,7 +1727,7 @@ export default function MedicineDetailPage() {
                                   </div>
                                   <div className="flex items-center gap-4">
                                     <div className="flex flex-col items-center gap-1">
-                                      <span className="text-[8px] font-black uppercase text-muted-foreground/40">
+                                      <span className="text-[8px] font-black uppercase text-muted-foreground">
                                         In-App
                                       </span>
                                       <Switch
@@ -1736,7 +1747,7 @@ export default function MedicineDetailPage() {
                                       />
                                     </div>
                                     <div className="flex flex-col items-center gap-1">
-                                      <span className="text-[8px] font-black uppercase text-muted-foreground/40">
+                                      <span className="text-[8px] font-black uppercase text-muted-foreground">
                                         Email
                                       </span>
                                       <Switch
@@ -2057,7 +2068,7 @@ export default function MedicineDetailPage() {
 
                 <div className="mt-8 pt-8 border-t border-border/40 flex flex-col sm:flex-row items-center justify-between gap-6 px-2">
                   <div className="flex items-center gap-4">
-                    <div className="h-12 w-12 rounded-2xl bg-muted/50 flex items-center justify-center text-muted-foreground shadow-inner border border-border/50">
+                    <div className="h-12 w-12 rounded-2xl bg-muted/50 flex items-center justify-center text-muted-foreground">
                       <Clock className="h-5 w-5" aria-hidden="true" />
                     </div>
                     <div>

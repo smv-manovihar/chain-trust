@@ -179,10 +179,10 @@ export default function PrescriptionExplorerPage() {
         backHref="/customer/cabinet"
         actions={
           <Button
-            className="rounded-full shadow-lg shadow-primary/20 bg-primary hover:bg-primary/90 font-bold h-12 px-8 gap-2 transition-all active:scale-95 text-[11px] hidden sm:flex"
+            className="rounded-full shadow-lg shadow-primary/20 bg-primary hover:bg-primary/90 font-bold h-12 px-6 gap-2 transition-all active:scale-95 hidden sm:flex"
             onClick={() => setIsUploadOpen(true)}
           >
-            <Plus className="h-5 w-5" />
+            <Plus className="h-4 w-4" />
             <span>Upload New Document</span>
           </Button>
         }
@@ -209,7 +209,7 @@ export default function PrescriptionExplorerPage() {
         }}
         actions={
           <Button
-            className="rounded-full shadow-lg shadow-primary/20 bg-primary hover:bg-primary/90 font-bold h-11 px-6 gap-2 transition-all active:scale-95 text-[11px] sm:hidden flex w-full"
+            className="rounded-full shadow-lg shadow-primary/20 bg-primary hover:bg-primary/90 font-bold h-11 px-6 gap-2 transition-all active:scale-95 sm:hidden flex w-full"
             onClick={() => setIsUploadOpen(true)}
           >
             <Plus className="h-4 w-4" />

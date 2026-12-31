@@ -1,9 +1,19 @@
 "use client";
 
 import { dashboardPath } from "@/lib/dashboard-path";
-import { LogOut, User, ChevronDown, LayoutDashboard } from "lucide-react";
+import {
+  Bell,
+  ChevronDown,
+  KeyRound,
+  LayoutDashboard,
+  LogOut,
+  LucideIcon,
+  User,
+  Wallet,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/auth-context";
+import { useWeb3 } from "@/contexts/web3-context";
 import { useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 import {
@@ -16,8 +26,40 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-export function UserNav() {
+function MenuLink({
+  icon: Icon,
+  label,
+  hint,
+  onSelect,
+}: {
+  icon: LucideIcon;
+  label: string;
+  hint?: string;
+  onSelect: () => void;
+}) {
+  return (
+    <DropdownMenuItem
+      className="cursor-pointer gap-3 rounded-full py-2 px-3 focus:bg-primary/10 focus:text-primary transition-colors group"
+      onSelect={onSelect}
+    >
+      <div className="bg-muted p-1.5 rounded-full group-focus:bg-primary/20 transition-colors">
+        <Icon className="h-4 w-4" />
+      </div>
+      <span className="font-medium">{label}</span>
+      {hint && (
+        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+          {hint}
+        </span>
+      )}
+    </DropdownMenuItem>
+  );
+}
+
+// The sidebar already links to the main pages, so this menu opens the settings
+// sections it can't. Pages without a sidebar pass showDashboard.
+export function UserNav({ showDashboard = false }: { showDashboard?: boolean }) {
   const { user, isAuthenticated, isLoading, logout } = useAuth();
+  const { address } = useWeb3();
   const router = useRouter();
   const [cachedAvatar, setCachedAvatar] = useState<string | null>(null);
 
@@ -32,11 +74,6 @@ export function UserNav() {
     router.push("/");
   };
 
-  const getDashboardLink = () => {
-    if (!user) return "/login";
-    return dashboardPath(user.role);
-  };
-
   if (isLoading) {
     return <div className="h-10 w-32 bg-muted/50 animate-pulse rounded-full" />;
   }
@@ -44,6 +81,10 @@ export function UserNav() {
   if (!isAuthenticated || !user) {
     return null;
   }
+
+  const home = dashboardPath(user.role);
+  const openSettings = (tab: string) =>
+    router.push(`${home}/settings?tab=${tab}`);
 
   return (
     <DropdownMenu>
@@ -104,35 +145,46 @@ export function UserNav() {
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator className="my-1 bg-border/50" />
-        <DropdownMenuGroup className="p-1">
-          <DropdownMenuItem
-            className="cursor-pointer rounded-full py-2.5 px-3 focus:bg-primary/10 transition-colors focus:text-primary group"
-            onSelect={() => router.push(getDashboardLink())}
-          >
-            <div className="bg-background/50 p-1.5 rounded-full mr-3 group-hover:bg-primary/20 transition-colors shadow-sm border border-border/50">
-              <LayoutDashboard className="h-4 w-4" />
-            </div>
-            <span className="font-medium">Dashboard</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="cursor-pointer rounded-full py-2.5 px-3 focus:bg-primary/10 transition-colors focus:text-primary group mt-1"
-            onSelect={() => router.push(`${dashboardPath(user.role)}/settings`)}
-          >
-            <div className="bg-background/50 p-1.5 rounded-full mr-3 group-hover:bg-primary/20 transition-colors shadow-sm border border-border/50">
-              <User className="h-4 w-4" />
-            </div>
-            <span className="font-medium">Profile Settings</span>
-          </DropdownMenuItem>
+        <DropdownMenuGroup className="p-1 space-y-1">
+          {showDashboard && (
+            <MenuLink
+              icon={LayoutDashboard}
+              label="Dashboard"
+              onSelect={() => router.push(home)}
+            />
+          )}
+          <MenuLink
+            icon={KeyRound}
+            label="Password & sign-in"
+            onSelect={() => openSettings("security")}
+          />
+          <MenuLink
+            icon={Bell}
+            label="Notification settings"
+            onSelect={() => openSettings("notifications")}
+          />
+          {user.role === "manufacturer" && (
+            <MenuLink
+              icon={Wallet}
+              label="Wallet"
+              hint={
+                address
+                  ? `${address.slice(0, 6)}…${address.slice(-4)}`
+                  : "Not connected"
+              }
+              onSelect={() => openSettings("web3")}
+            />
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator className="my-1 bg-border/50" />
         <DropdownMenuItem
-          className="cursor-pointer rounded-full py-2.5 px-3 text-destructive focus:text-destructive focus:bg-destructive/10 transition-colors group m-1"
+          className="cursor-pointer gap-3 rounded-full py-2 px-3 text-destructive focus:text-destructive focus:bg-destructive/10 transition-colors group m-1"
           onSelect={handleLogout}
         >
-          <div className="bg-background/50 p-1.5 rounded-full mr-3 group-hover:bg-destructive/20 transition-colors shadow-sm border border-border/50">
+          <div className="bg-destructive/10 p-1.5 rounded-full group-focus:bg-destructive/20 transition-colors">
             <LogOut className="h-4 w-4" />
           </div>
-          <span className="font-semibold">Log out</span>
+          <span className="font-medium">Log out</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

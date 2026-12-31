@@ -26,6 +26,10 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 
+// The arrows sit in a row below the card, so they never cover its content
+const ARROW_CLASS =
+  "static translate-y-0 shadow-none opacity-100 group-hover:opacity-100 disabled:visible disabled:!opacity-40";
+
 export function UpcomingDoseCarousel() {
   const [upcoming, setUpcoming] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -163,7 +167,7 @@ export function UpcomingDoseCarousel() {
     <div className="relative group/carousel h-full flex flex-col">
       <Carousel
         opts={{ align: "start", loop: false }}
-        className="w-full h-full flex-1"
+        className="w-full h-full flex-1 flex flex-col [&>div:first-child]:flex-1"
       >
         <CarouselContent className="-ml-4 h-full">
           {upcoming.map((dose, index) => (
@@ -227,7 +231,7 @@ export function UpcomingDoseCarousel() {
 
                 {/* Body: Medicine Details */}
                 <div className="flex items-center gap-5 flex-1 mb-8">
-                  <div className="h-16 w-16 rounded-2xl bg-muted flex items-center justify-center shrink-0 border border-border/50">
+                  <div className="h-16 w-16 rounded-2xl bg-muted flex items-center justify-center shrink-0">
                     <Pill
                       className="h-8 w-8 text-foreground/70"
                       strokeWidth={1.5}
@@ -299,10 +303,10 @@ export function UpcomingDoseCarousel() {
           ))}
         </CarouselContent>
         {upcoming.length > 1 && (
-          <>
-            <CarouselPrevious className="left-4" />
-            <CarouselNext className="right-4" />
-          </>
+          <div className="mt-3 flex justify-end gap-2">
+            <CarouselPrevious className={ARROW_CLASS} />
+            <CarouselNext className={ARROW_CLASS} />
+          </div>
         )}
       </Carousel>
     </div>

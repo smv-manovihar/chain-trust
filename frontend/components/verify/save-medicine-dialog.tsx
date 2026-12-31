@@ -98,7 +98,7 @@ export function SaveMedicineDialog({
     defaultValues: {
       currentQuantity: 30,
       totalQuantity: 30,
-      unit: "Pills",
+      unit: "pills",
       dosage: 1,
       frequency: "Daily",
       reminderTimes: [],
@@ -299,7 +299,7 @@ export function SaveMedicineDialog({
                       <FormItem>
                         <FormLabel>Unit</FormLabel>
                         <FormControl>
-                          <Input placeholder="Pills" {...field} />
+                          <Input placeholder="pills" {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>

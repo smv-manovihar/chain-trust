@@ -764,7 +764,7 @@ export default function BatchDetailPage() {
               {/* Scan Analytics Suite Link */}
               <Card className="p-5 sm:p-8 rounded-3xl bg-primary/5 border-primary/20 shadow-2xl shadow-primary/5 flex flex-col lg:flex-row items-center justify-between gap-6 sm:gap-8 group hover:bg-primary/[0.08] transition-all duration-500 border-2">
                 <div className="flex items-center gap-4 sm:gap-6 w-full lg:w-auto">
-                  <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl sm:rounded-3xl bg-primary/10 flex items-center justify-center text-primary shadow-inner border border-primary/20 shrink-0">
+                  <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl sm:rounded-3xl bg-primary/10 flex items-center justify-center text-primary shrink-0">
                     <BarChart3
                       className="h-7 w-7 sm:h-10 sm:w-10"
                       aria-hidden="true"
@@ -805,7 +805,7 @@ export default function BatchDetailPage() {
                       {scanDetails?.batch?.totalScans || 0}
                     </h4>
                   </div>
-                  <div className="h-14 w-14 sm:h-20 sm:w-20 bg-primary/10 rounded-2xl sm:rounded-3xl flex items-center justify-center border border-primary/10 shrink-0">
+                  <div className="h-14 w-14 sm:h-20 sm:w-20 bg-primary/10 rounded-2xl sm:rounded-3xl flex items-center justify-center shrink-0">
                     <TrendingUp
                       className="h-7 w-7 sm:h-10 sm:w-10 text-primary"
                       aria-hidden="true"
