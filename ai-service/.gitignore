@@ -31,5 +31,3 @@ htmlcov/
 ehthumbs.db
 Thumbs.db
 
-# uv
-uv.lock
