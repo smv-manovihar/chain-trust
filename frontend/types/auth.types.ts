@@ -14,6 +14,7 @@ export interface User {
   country?: string;
   companyName?: string;
   website?: string;
+  isCompanyAdmin?: boolean;
   companyId?: string;
   companyPolicies?: Record<string, any>;
   provider?: string;

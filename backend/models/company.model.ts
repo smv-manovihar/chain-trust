@@ -4,6 +4,7 @@ export interface ICompany extends Document {
   _id: Types.ObjectId;
   name: string;
   domain: string;
+  website?: string;
   industryRegistration?: string;
   policies: {
     require2FA: boolean;
@@ -26,6 +27,7 @@ const companySchema = new Schema<ICompany>(
       lowercase: true, 
       trim: true 
     },
+    website: { type: String, trim: true },
     industryRegistration: { type: String, trim: true },
     policies: {
       type: Map,

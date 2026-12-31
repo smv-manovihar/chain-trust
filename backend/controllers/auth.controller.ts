@@ -35,7 +35,7 @@ import { randomBytes, timingSafeEqual } from 'crypto';
 import { deleteUserData } from '../services/account.service.js';
 import { dashboardPath } from '../utils/user.utils.js';
 import { safeReturnPath } from '../utils/return-path.util.js';
-import { claimCompanyDomain, isDomainTaken } from '../services/company.service.js';
+import { claimCompanyDomain, findCompanyOf, isDomainTaken, isWebsite } from '../services/company.service.js';
 
 interface GoogleUserInfo {
 	email: string;
@@ -58,9 +58,14 @@ interface PublicUser {
 	avatar: string | null;
 	provider?: string;
 	providerId?: string | null;
+	phoneNumber?: string;
+	address?: string;
+	city?: string;
+	postalCode?: string;
+	country?: string;
 }
 
-export const publicUser = (u: IUser): PublicUser => ({
+const publicUser = (u: IUser): PublicUser => ({
 	id: u._id.toString(),
 	email: u.email,
 	name: u.name,
@@ -73,7 +78,25 @@ export const publicUser = (u: IUser): PublicUser => ({
 	avatar: u.avatar,
 	provider: u.provider,
 	providerId: u.providerId,
+	phoneNumber: u.phoneNumber,
+	address: u.address,
+	city: u.city,
+	postalCode: u.postalCode,
+	country: u.country,
 });
+
+/** What a signed-in user sees of their own account, with their company if they have one. */
+export const ownAccount = async (u: IUser) => {
+	const company = u.role === 'customer' ? null : await findCompanyOf(u);
+	return {
+		...publicUser(u),
+		...(company && {
+			companyName: company.name,
+			website: company.website ?? '',
+			isCompanyAdmin: company.adminId.equals(u._id),
+		}),
+	};
+};
 
 // Google OAuth (server-side redirect flow)
 const sameValue = (a: unknown, b: unknown): boolean =>
@@ -267,7 +290,7 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
 
 		res.json({
 			message: 'Login successful',
-			user: publicUser(user),
+			user: await ownAccount(user),
 			accessToken,
 			refreshToken,
 			sessionExpiresAt: expiresAt,
@@ -337,8 +360,6 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 			city,
 			postalCode,
 			country,
-			companyName,
-			website,
 
 			emailVerificationToken: verificationToken,
 			emailVerificationExpiresAt: tokenExpiry,
@@ -354,6 +375,7 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 		if (role === 'manufacturer') {
 			const newCompany = new Company({
 				name: companyName || email.split('@')[1],
+				website: isWebsite(website) ? website : undefined,
 				domain: String(newUser._id), // Claims the mail domain once the address is verified
 				industryRegistration: industry_registration,
 				adminId: newUser._id,
@@ -382,7 +404,7 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 
 		res.status(201).json({
 			message: 'Registration successful. Please check your email for verification.',
-			user: publicUser(newUser),
+			user: await ownAccount(newUser),
 			accessToken,
 			refreshToken,
 			sessionExpiresAt: expiresAt,
@@ -464,7 +486,7 @@ export const refreshAccessToken = async (req: Request, res: Response): Promise<v
 			accessToken,
 			refreshToken,
 			sessionExpiresAt: expiresAt,
-			user: publicUser(populatedUser),
+			user: await ownAccount(populatedUser),
 		});
 	} catch (error: any) {
 		console.error('Refresh token error:', error);
@@ -490,7 +512,7 @@ export const verifyUser = async (req: Request, res: Response): Promise<void> => 
 	try {
 		res.json({
 			message: 'User verified',
-			user: publicUser((req as any).user),
+			user: await ownAccount((req as any).user),
 			accessToken: extractToken(req),
 		});
 	} catch (err) {
@@ -651,7 +673,7 @@ export const verifyEmailWithOTP = async (req: Request, res: Response): Promise<v
 
 		res.json({
 			message: 'Email verified successfully',
-			user: publicUser(user),
+			user: await ownAccount(user),
 			accessToken,
 		});
 	} catch (error) {
@@ -700,7 +722,7 @@ export const verifyEmailWithToken = async (req: Request, res: Response): Promise
 
 		res.json({
 			message: 'Email verified successfully',
-			user: publicUser(user),
+			user: await ownAccount(user),
 			accessToken,
 		});
 	} catch (error) {
@@ -810,7 +832,7 @@ export const setupAccount = async (req: Request, res: Response): Promise<void> =
 
 		res.json({
 			message: 'Account setup successful',
-			user: publicUser(user),
+			user: await ownAccount(user),
 			accessToken,
 			refreshToken,
 			sessionExpiresAt: expiresAt,
@@ -823,7 +845,7 @@ export const setupAccount = async (req: Request, res: Response): Promise<void> =
 };
 
 export const updateProfile = async (req: Request, res: Response): Promise<void> => {
-	const { phoneNumber, address, city, postalCode, country, companyName, website } = req.body;
+	const { phoneNumber, address, city, postalCode, country } = req.body;
 	const userId = (req as any).user.id;
 
 	try {
@@ -843,7 +865,7 @@ export const updateProfile = async (req: Request, res: Response): Promise<void> 
 
 		res.json({
 			message: 'Profile updated successfully',
-			user: publicUser(user),
+			user: await ownAccount(user),
 		});
 	} catch (error) {
 		console.error('Update profile error:', error);

@@ -29,3 +29,17 @@ export const claimCompanyDomain = async (admin: IUser): Promise<void> => {
 		console.error('Could not claim company domain:', error);
 	}
 };
+
+/** The company someone runs or was invited to. */
+export const findCompanyOf = (user: Pick<IUser, '_id' | 'companyId'>) =>
+	user.companyId ? Company.findById(user.companyId) : Company.findOne({ adminId: user._id });
+
+/** Only web addresses: other schemes such as javascript: would run when the link is opened. */
+export const isWebsite = (value: unknown): value is string => {
+	if (typeof value !== 'string' || value.length > 200) return false;
+	try {
+		return ['http:', 'https:'].includes(new URL(value).protocol);
+	} catch {
+		return false;
+	}
+};

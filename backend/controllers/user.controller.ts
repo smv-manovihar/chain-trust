@@ -1,7 +1,8 @@
 import { Request, Response } from 'express';
 import { hash, compare } from 'bcrypt';
 import User from '../models/user.model.js';
-import { publicUser } from './auth.controller.js';
+import { ownAccount } from './auth.controller.js';
+import { findCompanyOf, isWebsite } from '../services/company.service.js';
 import { extractToken, revokeSessions } from '../helpers/auth.helpers.js';
 import { newVerificationCodes, sendEmailVerification } from '../utils/email.utils.js';
 
@@ -19,7 +20,7 @@ export const getUserById = async (req: Request, res: Response): Promise<void> =>
 			res.status(404).json({ message: 'User not found', user: null });
 			return;
 		}
-		res.json({ message: 'User found', user: publicUser(user) });
+		res.json({ message: 'User found', user: await ownAccount(user) });
 	} catch (err) {
 		res.status(500).json({ message: 'Server error' });
 	}
@@ -89,11 +90,32 @@ export const updateUserDetails = async (req: Request, res: Response): Promise<vo
 		return;
 	}
 
+	const { companyName, website } = req.body ?? {};
+	const changesCompany = companyName !== undefined || website !== undefined;
+	if (companyName !== undefined && (typeof companyName !== 'string' || companyName.trim().length < 2 || companyName.length > 120)) {
+		res.status(400).json({ message: 'Company name must be 2 to 120 characters long' });
+		return;
+	}
+	if (website !== undefined && website !== '' && !isWebsite(website)) {
+		res.status(400).json({ message: 'Website must be a full address such as https://example.com' });
+		return;
+	}
+
 	try {
 		const user = await User.findById(userId);
 		if (!user) {
 			res.status(404).json({ message: 'User not found' });
 			return;
+		}
+		if (changesCompany) {
+			const company = user.role === 'customer' ? null : await findCompanyOf(user);
+			if (!company?.adminId.equals(user._id)) {
+				res.status(403).json({ message: 'Only the company admin can change company details' });
+				return;
+			}
+			if (companyName !== undefined) company.name = companyName;
+			if (website !== undefined) company.website = website;
+			await company.save();
 		}
 		await User.updateOne(
 			{ _id: userId },

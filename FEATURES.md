@@ -317,7 +317,7 @@ The backend's notification dispatcher uses a **Look-ahead strategy**: at each sc
 The settings page has four tabs, all URL-synced (`?tab=`):
 
 ### 7.1 General Tab
-- **Personal Profile form:** Full Name, Phone Number, City, Street Address, Postal Code, Country. Email is displayed read-only (email changes use a separate flow).
+- **Personal Profile form:** Full Name, Phone Number, City, Street Address, Postal Code, Country. Email is displayed read-only: a verified address cannot be changed.
 - **Route:** `PUT /api/users/profile` — saves updated fields.
 
 ### 7.2 Security Tab

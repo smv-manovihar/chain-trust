@@ -367,6 +367,69 @@ describe('auth', { skip: skipWithoutMongod }, () => {
 		});
 	});
 
+	describe('profile', () => {
+		const PROFILE = { phoneNumber: '+91 98765', address: '1 Main Road', city: 'Hyderabad', postalCode: '500001', country: 'India' };
+		const company = async () => {
+			const register = await new Client().post('/auth/register', {
+				email: 'admin@pharma.example', password: PASSWORD, name: 'Admin', role: 'manufacturer', companyName: 'Pharma', website: 'https://pharma.example',
+			});
+			assert.equal(register.status, 201);
+			return { client: await login('admin@pharma.example'), record: (await Company.findOne())! };
+		};
+		const me = async (client: Client) => (await client.get('/auth/me')).body.user;
+
+		test('saved details come back, so the form never starts empty', async () => {
+			const user = await addUser();
+			const client = await login(user.email);
+			assert.equal((await client.call('PUT', '/users/update', PROFILE)).status, 200);
+			for (const answer of [await me(client), (await new Client().post('/auth/login', { email: user.email, password: PASSWORD })).body.user]) {
+				assert.deepEqual(Object.fromEntries(Object.keys(PROFILE).map(key => [key, answer[key]])), PROFILE);
+				assert.equal('companyName' in answer, false);
+			}
+		});
+
+		test('the company admin can change its name and website', async () => {
+			const { client } = await company();
+			const before = await me(client);
+			assert.deepEqual([before.companyName, before.website, before.isCompanyAdmin], ['Pharma', 'https://pharma.example', true]);
+
+			const update = { companyName: ' New Pharma ', website: 'https://new.example/about', phoneNumber: '123' };
+			assert.equal((await client.call('PUT', '/users/update', update)).status, 200);
+			const after = await me(client);
+			assert.deepEqual([after.companyName, after.website, after.phoneNumber], ['New Pharma', 'https://new.example/about', '123']);
+
+			// Only what is sent changes, and the website can be removed
+			assert.equal((await client.call('PUT', '/users/update', { website: '' })).status, 200);
+			const cleared = await me(client);
+			assert.deepEqual([cleared.companyName, cleared.website, cleared.phoneNumber], ['New Pharma', '', '123']);
+		});
+
+		test('employees and customers cannot change a company', async () => {
+			const { client: admin, record } = await company();
+			await addUser({ email: 'e@pharma.example', role: 'employee', companyId: record._id });
+			await addUser({ email: 'c@example.com' });
+			const employee = await login('e@pharma.example');
+			assert.deepEqual([(await me(employee)).companyName, (await me(employee)).isCompanyAdmin], ['Pharma', false]);
+			for (const client of [employee, await login('c@example.com')]) {
+				const answer = await client.call('PUT', '/users/update', { companyName: 'Taken over', phoneNumber: '999' });
+				assert.equal(answer.status, 403);
+				assert.notEqual((await me(client)).phoneNumber, '999');
+			}
+			assert.equal((await employee.call('PUT', '/users/update', { phoneNumber: '555' })).status, 200);
+			assert.equal((await me(admin)).companyName, 'Pharma');
+		});
+
+		test('unusable company details are refused and nothing is saved', async () => {
+			const { client } = await company();
+			for (const bad of [{ companyName: ' ' }, { companyName: 5 }, { companyName: 'x'.repeat(121) }, { website: 'pharma.example' }, { website: 'javascript:alert(1)' }, { website: { $ne: '' } }]) {
+				const answer = await client.call('PUT', '/users/update', { phoneNumber: '999', ...bad });
+				assert.equal(answer.status, 400, JSON.stringify(bad));
+			}
+			const user = await me(client);
+			assert.deepEqual([user.companyName, user.website, user.phoneNumber], ['Pharma', 'https://pharma.example', undefined]);
+		});
+	});
+
 	describe('email verification', () => {
 		test('unverified accounts can read but not change data', async () => {
 			await addUser({ isEmailVerified: false });

@@ -8,6 +8,9 @@ export interface UserProfileUpdate {
   postalCode?: string;
   country?: string;
   avatar?: string;
+  /** Company details: only the company admin may send these. */
+  companyName?: string;
+  website?: string;
 }
 
 export const updateProfile = async (data: UserProfileUpdate, signal?: AbortSignal) => {

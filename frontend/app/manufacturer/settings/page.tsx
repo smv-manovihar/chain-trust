@@ -42,9 +42,19 @@ import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 
 const profileSchema = z.object({
-  companyName: z.string().min(2, "Company name is required"),
+  companyName: z.string().trim().min(2, "Company name is required").max(120),
   phoneNumber: z.string().optional(),
-  website: z.string().url("Must be a valid URL").optional().or(z.literal("")),
+  website: z
+    .string()
+    .url("Enter a full address such as https://example.com")
+    .regex(/^https?:\/\//i, "The address must start with http:// or https://")
+    .or(z.literal("")),
+});
+
+// Employees see the company details but only edit their own
+const memberSchema = profileSchema.extend({
+  companyName: z.string(),
+  website: z.string(),
 });
 
 export default function ManufacturerSettingsPage() {
@@ -52,12 +62,13 @@ export default function ManufacturerSettingsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const pathname = usePathname();
+  const canEditCompany = !!user?.isCompanyAdmin;
   const [isLoading, setIsLoading] = useState(false);
   const [notificationPrefs, setNotificationPrefs] = useState<any>(null);
   const [prefsLoading, setPrefsLoading] = useState(false);
 
   const form = useForm<z.infer<typeof profileSchema>>({
-    resolver: zodResolver(profileSchema),
+    resolver: zodResolver(canEditCompany ? profileSchema : memberSchema),
     defaultValues: {
       companyName: "",
       phoneNumber: "",
@@ -93,14 +104,19 @@ export default function ManufacturerSettingsPage() {
   const onProfileSubmit = async (data: z.infer<typeof profileSchema>) => {
     setIsLoading(true);
     try {
-      await updateProfile(data);
+      const { companyName, website, phoneNumber } = data;
+      await updateProfile(
+        canEditCompany ? { companyName, website, phoneNumber } : { phoneNumber },
+      );
       await refreshUser();
       toast.success("Profile Updated", {
-        description: "Your company information has been saved.",
+        description: "Your changes have been saved.",
       });
     } catch (error: any) {
       toast.error("Update Failed", {
-        description: "We couldn't save your changes. Please try again.",
+        description:
+          error?.response?.data?.message ||
+          "We couldn't save your changes. Please try again.",
       });
     } finally {
       setIsLoading(false);
@@ -211,7 +227,9 @@ export default function ManufacturerSettingsPage() {
                   </CardTitle>
                 </div>
                 <CardDescription className="text-sm font-medium">
-                  Update your registered corporate information
+                  {canEditCompany
+                    ? "Update your registered corporate information"
+                    : "Company details can only be changed by your company's admin"}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6 pt-8">
@@ -232,6 +250,7 @@ export default function ManufacturerSettingsPage() {
                             <FormControl>
                               <Input
                                 {...field}
+                                disabled={!canEditCompany}
                                 className="rounded-xl h-12 bg-muted/10 font-medium"
                               />
                             </FormControl>
@@ -283,6 +302,7 @@ export default function ManufacturerSettingsPage() {
                             <FormControl>
                               <Input
                                 {...field}
+                                disabled={!canEditCompany}
                                 placeholder="https://chaintrust.io"
                                 className="rounded-xl h-12 bg-muted/10 font-medium"
                               />
