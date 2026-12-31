@@ -15,7 +15,11 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile
 # Copy the rest of the source code
 COPY . .
 
-# Build the Next.js application
+# Build the Next.js application. NEXT_PUBLIC_ values are fixed at build time.
+ARG NEXT_PUBLIC_API_URL
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_AGENT_API_URL
+ENV NEXT_PUBLIC_AGENT_API_URL=$NEXT_PUBLIC_AGENT_API_URL
 RUN pnpm run build
 
 # Runner stage

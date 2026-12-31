@@ -4,6 +4,7 @@ import subprocess
 import sys
 import webbrowser
 import re
+import secrets as token_source
 from pathlib import Path
 
 
@@ -123,7 +124,11 @@ def setup_env():
         print_yellow("Please confirm or enter the following secrets:")
 
         secrets["JWT_SECRET"] = get_secret(
-            "JWT_SECRET", "Enter JWT_SECRET", "chain_trust_secret"
+            "JWT_SECRET", "Enter JWT_SECRET", token_source.token_hex(32)
+        )
+        # Shared by the backend and the AI service; never typed by hand
+        secrets["INTERNAL_API_KEY"] = (
+            existing.get("INTERNAL_API_KEY") or token_source.token_hex(32)
         )
 
         print_cyan("\n--- AI Configuration (OpenRouter) ---")
@@ -285,6 +290,7 @@ def setup_env():
     frontend_secrets = {"NEXT_PUBLIC_GOOGLE_CLIENT_ID": secrets["GOOGLE_CLIENT_ID"]}
     ai_secrets = {
         "JWT_SECRET": secrets["JWT_SECRET"],
+        "INTERNAL_API_KEY": secrets["INTERNAL_API_KEY"],
         "OPENROUTER_API_KEY": secrets["OPENROUTER_API_KEY"],
         "TESSERACT_CMD": globals().get("TESSERACT_CMD", ""),
         "S3_ENDPOINT": secrets["S3_ENDPOINT"],
@@ -321,6 +327,7 @@ def setup_env():
     if not ai_env.exists():
         with open(ai_env, "w") as f:
             f.write(f"JWT_SECRET = {ai_secrets['JWT_SECRET']}\n")
+            f.write(f"INTERNAL_API_KEY = {ai_secrets['INTERNAL_API_KEY']}\n")
             f.write(f"OPENROUTER_API_KEY = {ai_secrets['OPENROUTER_API_KEY']}\n")
             f.write(f"TESSERACT_CMD = {ai_secrets['TESSERACT_CMD']}\n")
             f.write(f"S3_ENDPOINT = {ai_secrets['S3_ENDPOINT']}\n")
