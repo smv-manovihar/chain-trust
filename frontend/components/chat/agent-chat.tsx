@@ -69,6 +69,14 @@ export function AgentChat({
     scrollToBottom({ behavior: "auto" });
   }, [sendMessage, currentContext, scrollToBottom]);
 
+  const handleFollowUp = useCallback(
+    (question: string) => {
+      sendMessage(currentContext, question);
+      scrollToBottom({ behavior: "auto" });
+    },
+    [sendMessage, currentContext, scrollToBottom],
+  );
+
   const session = sessions.find((s) => s.id === currentSessionId);
 
   const handleRetryMessage = useCallback(
@@ -149,6 +157,7 @@ export function AgentChat({
                   handleRetryMessage={handleRetryMessage}
                   handleEditMessage={handleEditMessage}
                   handleDeleteMessage={handleDeleteMessage}
+                  handleFollowUp={handleFollowUp}
                 />
 
                 <div className="h-16 shrink-0 pointer-events-none" aria-hidden="true" />

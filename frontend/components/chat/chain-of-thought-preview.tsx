@@ -42,7 +42,7 @@ const ChainStep = memo(({ step, isLast, connectorClass }: ChainStepProps) => {
       {!isLast && (
         <div
           className={cn(
-            "absolute left-[11px] top-3 -bottom-4 w-px bg-border/40",
+            "absolute left-[7px] top-3 -bottom-3 w-0.5 bg-muted-foreground/40",
             connectorClass,
           )}
           aria-hidden
@@ -51,7 +51,7 @@ const ChainStep = memo(({ step, isLast, connectorClass }: ChainStepProps) => {
 
       <div className="group/step flex gap-2 items-start pl-0 pr-2 rounded-lg transition-colors duration-300">
         {/* Step Dot */}
-        <div className="relative z-10 shrink-0 w-6 h-6 flex items-center justify-center mt-0.5">
+        <div className="relative z-10 shrink-0 w-4 h-6 flex items-center justify-center">
           <div
             className={cn(
               "w-1.5 h-1.5 rounded-full transition-all duration-300 ease-in-out",
@@ -69,7 +69,7 @@ const ChainStep = memo(({ step, isLast, connectorClass }: ChainStepProps) => {
         </div>
 
         {/* Message Container */}
-        <div className="flex-1 min-w-0 flex items-center py-1.5">
+        <div className="flex-1 min-w-0 flex items-center py-1">
           <span
             className={cn(
               "text-xs font-medium text-muted-foreground/75 group-hover/step:text-foreground transition-colors duration-300 line-clamp-3",
@@ -144,7 +144,7 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
   // Initial Thinking State (No tool events received yet, and no final content streaming either)
   if (isStreaming && toolThoughts.length === 0 && !hasContent) {
     return (
-      <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors duration-300 group/thought min-w-[80px]">
+      <div className="flex items-center gap-1.5 py-1 rounded-lg transition-colors duration-300 group/thought">
         <span className="text-xs font-semibold text-muted-foreground/80 group-hover/thought:text-foreground transition-colors duration-300">
           Thinking
         </span>
@@ -166,11 +166,11 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
     <div className="w-full font-sans" onClick={(e) => e.stopPropagation()}>
       <Collapsible open={isExpanded} onOpenChange={handleExpandedChange}>
         {/* Header */}
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between mb-1">
           <div className="flex items-center gap-2">
             <CollapsibleTrigger asChild>
-              <button className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-muted/50 transition-colors duration-300 group/thought cursor-pointer focus:outline-none focus:ring-0">
-                <div className="flex items-center gap-1.5 min-w-[80px]">
+              <button className="flex items-center gap-1.5 py-1 rounded-sm group/thought cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <div className="flex items-center gap-1.5">
                   <span className="text-xs font-semibold text-muted-foreground/70 group-hover/thought:text-foreground transition-colors duration-300">
                     {isStreaming ? "Thinking" : "Thought Process"}
                   </span>
@@ -183,13 +183,13 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
                   )}
                 </div>
                 {toolThoughts.length > 0 && (
-                  <span className="text-xs text-muted-foreground/50 tabular-nums">
+                  <span className="text-xs text-muted-foreground/50 group-hover/thought:text-foreground transition-colors duration-300 tabular-nums">
                     ({stepCount} step{stepCount !== 1 ? "s" : ""})
                   </span>
                 )}
                 <ChevronDown
                   className={cn(
-                    "w-4 h-4 text-muted-foreground/50 transition-transform duration-200",
+                    "w-4 h-4 text-muted-foreground/50 group-hover/thought:text-foreground transition-[transform,color] duration-200",
                     isExpanded && "rotate-180",
                   )}
                 />
@@ -202,7 +202,7 @@ export const ChainOfThoughtPreview = memo(function ChainOfThoughtPreview({
 
         {/* Chain content */}
         <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
-          <div className="pl-2 pb-2 pt-1 space-y-1">
+          <div className="pb-2 pt-1">
             {displayedThoughts.map((step, idx) => (
               <div
                 key={

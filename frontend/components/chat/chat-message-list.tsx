@@ -11,6 +11,7 @@ interface ChatMessageListProps {
   handleRetryMessage: (id: string) => void;
   handleEditMessage: (id: string, content: string) => void;
   handleDeleteMessage: (id: string) => void;
+  handleFollowUp: (question: string) => void;
 }
 
 export const ChatMessageList = memo(function ChatMessageList({
@@ -20,10 +21,11 @@ export const ChatMessageList = memo(function ChatMessageList({
   handleRetryMessage,
   handleEditMessage,
   handleDeleteMessage,
+  handleFollowUp,
 }: ChatMessageListProps) {
   return (
     <>
-      {messages.map((msg: AgentMessage) => (
+      {messages.map((msg: AgentMessage, index) => (
         <AgentChatMessage
           key={msg.id}
           message={msg}
@@ -31,6 +33,10 @@ export const ChatMessageList = memo(function ChatMessageList({
           onRetry={handleRetryMessage}
           onEdit={handleEditMessage}
           onDelete={handleDeleteMessage}
+          // Only the newest reply suggests what to ask next
+          onFollowUp={
+            index === messages.length - 1 ? handleFollowUp : undefined
+          }
           isGenerating={activeMessageId === msg.id}
         />
       ))}

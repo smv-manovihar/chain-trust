@@ -35,7 +35,8 @@ interface AgentContextType {
   setInput: (input: string) => void;
   setOpen: (open: boolean) => void;
   setCurrentSessionId: (id: string | undefined) => void;
-  sendMessage: (context?: any) => Promise<void>;
+  /** Sends the typed text, or `text` when given (the typed text then stays). */
+  sendMessage: (context?: any, text?: string) => Promise<void>;
   createSession: () => Promise<string>;
   deleteSession: (id: string) => Promise<void>;
   renameSession: (id: string, name: string) => Promise<void>;
@@ -55,6 +56,10 @@ interface AgentContextType {
 }
 
 const AgentContext = createContext<AgentContextType | undefined>(undefined);
+
+/** Adds a reply, or keeps the list when a load has already brought it in. */
+const addReply = (messages: AgentMessage[], reply: AgentMessage) =>
+  messages.some((m) => m.id === reply.id) ? messages : [...messages, reply];
 
 export function AgentProvider({ children }: { children: React.ReactNode }) {
   return (
@@ -116,6 +121,8 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
   const sessionsAbortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const messagesAbortRef = useRef<AbortController | null>(null);
+  // A chat that sendMessage has just created. Its messages are already on screen.
+  const createdSessionRef = useRef<string | undefined>(undefined);
 
   // Sync session ID from URL to state
   useEffect(() => {
@@ -394,8 +401,11 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
   );
 
   const { connect, disconnect } = useSSEStream({
-    getUrl: () =>
-      currentSessionId ? agentApi.getStreamUrl(currentSessionId) : "",
+    getUrl: () => {
+      // The state may not have caught up yet when a new chat starts streaming
+      const id = createdSessionRef.current ?? currentSessionId;
+      return id ? agentApi.getStreamUrl(id) : "";
+    },
     onEvent: handleSSEEvent,
     onComplete: () => {
       setIsGenerating(false);
@@ -437,6 +447,10 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    if (currentSessionId && currentSessionId === createdSessionRef.current) {
+      return;
+    }
+    createdSessionRef.current = undefined;
     if (currentSessionId) {
       setMessages([]); // Clear stale messages immediately
       loadMessages(currentSessionId);
@@ -446,8 +460,9 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
     return () => messagesAbortRef.current?.abort();
   }, [currentSessionId, loadMessages]);
 
-  const sendMessage = async (context?: any) => {
-    if (!input.trim() || isSubmittingRef.current) return;
+  const sendMessage = async (context?: any, text?: string) => {
+    const messageContent = text ?? input;
+    if (!messageContent.trim() || isSubmittingRef.current) return;
 
     let sessionId = currentSessionId;
     let isNewSession = false;
@@ -455,11 +470,10 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
       isNewSession = true;
     }
 
-    const messageContent = input;
     isSubmittingRef.current = true;
     setIsSending(true);
     setIsGenerating(true);
-    setInput("");
+    if (text === undefined) setInput("");
 
     // Optimistic User Message (Temporary ID if new session)
     const tempUserMsgId = Date.now().toString();
@@ -503,6 +517,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         message_id = result.message_id;
         user_message_id = result.user_message_id;
 
+        createdSessionRef.current = sessionId;
         handleSetCurrentSessionId(sessionId);
         // Rename the optimistic message to the real ID and update session
         setMessages((prev) =>
@@ -512,7 +527,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
               : m,
           ),
         );
-        await loadSessions();
+        loadSessions();
       } else {
         const mergedContext = {
           ...situationalContext,
@@ -544,7 +559,7 @@ function AgentProviderInner({ children }: { children: React.ReactNode }) {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, assistantPlaceholder]);
+      setMessages((prev) => addReply(prev, assistantPlaceholder));
 
       connect();
     } catch (error: any) {

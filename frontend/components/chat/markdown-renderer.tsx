@@ -7,9 +7,8 @@ import React, { useMemo, memo } from "react";
 import { Streamdown } from "streamdown";
 import { twMerge } from "tailwind-merge";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import { ArrowRight, Sparkles } from "lucide-react";
 import { useAgent } from "@/contexts/agent-context";
+import { isAppRoute, linkAppPages } from "@/lib/chat-links";
 
 /**
  * Merges Tailwind classes with conflict resolution.
@@ -42,14 +41,14 @@ const BASE_COMPONENTS = (onAction?: () => void) => ({
   ),
   p: ({ children }: React.ComponentPropsWithoutRef<"p">) => (
     <p className="mb-2 sm:mb-4 leading-relaxed sm:leading-7 first:mt-0">
-      {renderContentWithActions(children, onAction)}
+      {children}
     </p>
   ),
   strong: ({ children }: React.ComponentPropsWithoutRef<"strong">) => (
     <strong className="font-semibold text-foreground">{children}</strong>
   ),
   blockquote: ({ children }: React.ComponentPropsWithoutRef<"blockquote">) => (
-    <blockquote className="border-l-4 border-primary pl-4 italic my-4 sm:my-6 text-muted-foreground bg-muted/30 py-2 pr-4 rounded-r-sm first:mt-0">
+    <blockquote className="my-4 sm:my-6 rounded-xl bg-muted/50 px-4 py-2.5 text-muted-foreground first:mt-0 [&_p]:!mb-0">
       {children}
     </blockquote>
   ),
@@ -68,7 +67,7 @@ const BASE_COMPONENTS = (onAction?: () => void) => ({
   ),
   li: ({ children }: React.ComponentPropsWithoutRef<"li">) => (
     <li className="text-foreground/90">
-      {renderContentWithActions(children, onAction)}
+      {children}
     </li>
   ),
   img: ({ src, alt }: React.ComponentPropsWithoutRef<"img">) => {
@@ -107,10 +106,21 @@ const BASE_COMPONENTS = (onAction?: () => void) => ({
   ),
   td: ({ children }: React.ComponentPropsWithoutRef<"td">) => (
     <td className="p-4 align-middle [&:has([role=checkbox])]:pr-0">
-      {renderContentWithActions(children, onAction)}
+      {children}
     </td>
   ),
   a: ({ href, children, ...props }: React.ComponentPropsWithoutRef<"a">) => {
+    if (isAppRoute(href)) {
+      return (
+        <Link
+          href={href}
+          className="font-medium text-primary underline-offset-4 hover:underline"
+          onClick={() => onAction?.()}
+        >
+          {children}
+        </Link>
+      );
+    }
     return (
       <a
         href={href}
@@ -124,85 +134,6 @@ const BASE_COMPONENTS = (onAction?: () => void) => ({
     );
   },
 });
-
-/**
- * Recursive function to parse [action:TYPE|key:val] inside text nodes.
- */
-const renderContentWithActions = (
-  node: React.ReactNode,
-  onAction?: () => void,
-): React.ReactNode => {
-  if (typeof node !== "string") {
-    if (Array.isArray(node)) {
-      return node.map((n, i) => (
-        <React.Fragment key={i}>
-          {renderContentWithActions(n, onAction)}
-        </React.Fragment>
-      ));
-    }
-    if (React.isValidElement(node) && (node.props as any).children) {
-      return React.cloneElement(
-        node as React.ReactElement,
-        {},
-        renderContentWithActions((node.props as any).children, onAction),
-      );
-    }
-    return node;
-  }
-
-  const regex = /\[action:\s*(\w+)\s*(?:\|\s*([^\]]+))?\]/g;
-  const parts = [];
-  let lastIndex = 0;
-  let match;
-
-  while ((match = regex.exec(node)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(node.substring(lastIndex, match.index));
-    }
-
-    const type = match[1];
-    const metaRaw = match[2];
-    const meta: Record<string, string> = {};
-    if (metaRaw) {
-      metaRaw.split("|").forEach((seg) => {
-        const [k, v] = seg.split(":");
-        if (k && v) meta[k.trim()] = v.trim();
-      });
-    }
-
-    if (type === "navigate" && meta.href) {
-      parts.push(
-        <span
-          key={match.index}
-          className="inline-flex items-center gap-2 mx-1.5 align-baseline whitespace-nowrap"
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-3 text-xs font-bold gap-1.5 border-primary/20 bg-primary/5 hover:bg-primary/10 text-primary rounded-full transition-all shadow-sm"
-            asChild
-            onClick={() => onAction?.()}
-          >
-            <Link href={meta.href}>
-              {meta.label || "Continue"}
-              <ArrowRight className="w-3 h-3" />
-            </Link>
-          </Button>
-        </span>,
-      );
-    } else {
-      parts.push(match[0]);
-    }
-
-    lastIndex = regex.lastIndex;
-  }
-
-  if (lastIndex < node.length) {
-    parts.push(node.substring(lastIndex));
-  }
-
-  return parts.length > 0 ? parts : node;
-};
 
 // A streaming-ready Markdown renderer handling incomplete blocks, code highlighting, and custom components.
 export const MarkdownRenderer = memo(function MarkdownRenderer({
@@ -230,7 +161,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         mode={isStreaming ? "streaming" : "static"}
         caret={isStreaming ? "block" : undefined}
       >
-        {content}
+        {linkAppPages(content, isStreaming)}
       </Streamdown>
     </div>
   );

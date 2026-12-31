@@ -1,4 +1,4 @@
-import { memo, useState, useRef, useEffect } from "react";
+import { memo, useState, useRef, useEffect, useMemo } from "react";
 import {
   Loader2,
   Sparkles,
@@ -17,6 +17,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { MarkdownRenderer } from "./markdown-renderer";
 import { ChainOfThoughtPreview } from "./chain-of-thought-preview";
+import { ReplyActions } from "./reply-actions";
+import { linkAppPages, splitFollowUps, splitReply } from "@/lib/chat-links";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -37,26 +39,21 @@ interface AgentChatMessageProps {
   onEdit?: (messageId: string, newContent: string) => void;
   onDelete?: (messageId: string) => void;
   onRetry?: (messageId: string) => void;
+  onFollowUp?: (question: string) => void;
   compact?: boolean;
   isGenerating?: boolean;
 }
 
-/**
- * Sanitizes message content for the 'Copy' feature.
- * Strips [action:...] tags and replaces them with their labels or empty strings.
- */
-const sanitizeForCopy = (content: string): string => {
-  if (!content) return "";
-  return content
-    .replace(/\[action:\s*\w+\s*\|\s*[^\]]*label:([^\]|]+)[^\]]*\]/g, "$1")
-    .replace(/\[action:\s*\w+\s*(?:\|[^\]]+)?\]/g, "");
-};
+/** Copies the answer itself, with page links as plain text. */
+const sanitizeForCopy = (content: string): string =>
+  splitFollowUps(linkAppPages(content))[0].replace(/\[([^\]\n]+)\]\(\/[^)\s]*\)/g, "$1");
 
 export const AgentChatMessage = memo(function AgentChatMessage({
   message,
   onEdit,
   onDelete,
   onRetry,
+  onFollowUp,
   compact = false,
   isGenerating = false,
 }: AgentChatMessageProps) {
@@ -66,6 +63,11 @@ export const AgentChatMessage = memo(function AgentChatMessage({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const isMobile = useIsMobile();
+  const isStreaming = message.status === "generating";
+  const reply = useMemo(
+    () => splitReply(message.content || "", isStreaming),
+    [message.content, isStreaming],
+  );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -216,10 +218,17 @@ export const AgentChatMessage = memo(function AgentChatMessage({
             >
               <div className="text-[13px] sm:text-sm leading-relaxed overflow-x-auto">
                 <MarkdownRenderer
-                  content={message.content || ""}
-                  isStreaming={message.status === "generating"}
+                  content={reply.body}
+                  isStreaming={isStreaming}
                 />
               </div>
+              {message.role === "assistant" && message.status !== "error" && (
+                <ReplyActions
+                  links={reply.links}
+                  followUps={onFollowUp ? reply.followUps : []}
+                  onFollowUp={onFollowUp}
+                />
+              )}
             </div>
             {message.status !== "generating" && (
               <div className="flex items-center gap-1 animate-in fade-in slide-in-from-top-2 duration-300">

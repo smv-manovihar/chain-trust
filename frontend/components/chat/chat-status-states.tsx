@@ -10,8 +10,8 @@ interface ChatEmptyStateProps {
 export function ChatEmptyState({ compact }: ChatEmptyStateProps) {
   return (
     <div className="flex-1 flex flex-col items-center justify-center text-center space-y-4 py-12">
-      <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center">
-        <Sparkles className="w-6 h-6 text-primary/40" />
+      <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center">
+        <Sparkles className="w-6 h-6 text-primary" />
       </div>
       <div className="max-w-[200px]">
         <p className="text-sm font-medium">Start a conversation</p>

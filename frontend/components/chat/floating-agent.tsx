@@ -50,6 +50,7 @@ export function FloatingAgent() {
       <Button
         size="icon"
         onClick={() => setOpen(!isOpen)}
+        aria-label={isOpen ? "Close AI assistant" : "Open AI assistant"}
         className={cn(
           "w-12 h-12 sm:w-14 sm:h-14 rounded-full shadow-2xl transition-all duration-300 transform hover:scale-110 active:scale-95 group",
           isOpen
@@ -57,30 +58,27 @@ export function FloatingAgent() {
             : "bg-primary text-primary-foreground",
         )}
       >
-        <AnimatePresence mode="wait">
-          {isOpen ? (
-            <motion.div
-              key="close"
-              initial={{ rotate: -90, opacity: 0 }}
-              animate={{ rotate: 0, opacity: 1 }}
-              exit={{ rotate: 90, opacity: 0 }}
-              transition={{ duration: 0.15, ease: "easeInOut" }}
-            >
-              <X className="w-6 h-6" />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="open"
-              initial={{ rotate: 90, opacity: 0 }}
-              animate={{ rotate: 0, opacity: 1 }}
-              exit={{ rotate: -90, opacity: 0 }}
-              transition={{ duration: 0.15, ease: "easeInOut" }}
-              className="relative"
-            >
-              <Sparkles className="w-6 h-6" />
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Both icons turn the same way: clockwise to open, back again to close */}
+        <span className="relative flex h-6 w-6 items-center justify-center">
+          <Sparkles
+            aria-hidden="true"
+            className={cn(
+              "absolute transition-[transform,opacity] duration-300 ease-out motion-reduce:transition-none",
+              isOpen
+                ? "rotate-90 scale-50 opacity-0"
+                : "rotate-0 scale-100 opacity-100",
+            )}
+          />
+          <X
+            aria-hidden="true"
+            className={cn(
+              "absolute transition-[transform,opacity] duration-300 ease-out motion-reduce:transition-none",
+              isOpen
+                ? "rotate-0 scale-100 opacity-100"
+                : "-rotate-90 scale-50 opacity-0",
+            )}
+          />
+        </span>
       </Button>
     </div>
   );
