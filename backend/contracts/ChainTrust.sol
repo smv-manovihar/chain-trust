@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.0;
+pragma solidity ^0.8.4;
 
 /**
  * @title ChainTrust Pharmaceutical Verification
@@ -39,6 +39,7 @@ contract ChainTrust {
 
     event BatchRegistered(bytes32 indexed batchSalt, string productId, string batchNumber, address manufacturer);
     event BatchRecalled(bytes32 indexed batchSalt, address manufacturer);
+    event BatchRestored(bytes32 indexed batchSalt, address manufacturer);
     event RoleGranted(address indexed account, string role);
     event RoleRevoked(address indexed account, string role);
 
@@ -136,6 +137,7 @@ contract ChainTrust {
         }
 
         batches[_batchSalt].isRecalled = false;
+        emit BatchRestored(_batchSalt, msg.sender);
     }
 
     /**
