@@ -37,7 +37,7 @@ The AI acts as a sophisticated query engine for these documents. Since OCR runs 
 
 ## 🧠 Operational Best Practices
 
-- **Two-Step Reading Strategy:** Do NOT attempt to use `read_prescription` without first calling `list_prescriptions` to obtain the correct integer `registry_index`.
+- **Two-Step Reading Strategy:** Do NOT attempt to use `read_prescription` without first calling `list_prescriptions` to obtain the correct document ID.
 - **Privacy Assurance:** If users upload sensitive documents, the agent should reassure them that these are stored securely in Private MinIO/S3 buckets and are inaccessible publicly.
 - **Search Superiority:** The agent's `search_prescriptions` tool is more powerful than the UI's data toolbar. If a user says "I can't find the prescription for my back pain", the agent should actively use the search tool to scan the actual OCR `content` layer.
 

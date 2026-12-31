@@ -1,13 +1,16 @@
 import asyncio
 import hashlib
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from bson import ObjectId
 
 from store import chat_store
 from tool_store import is_unit_suspicious, tool_store
-from tools import Tools
+from prompts import CUSTOMER_SYSTEM_PROMPT, MANUFACTURER_SYSTEM_PROMPT
+from tools import DETAIL_GUIDES, PAGE_GUIDES, TUTORIALS_DIR, Tools
 
 ME = ObjectId()
 OTHER = ObjectId()
@@ -229,3 +232,114 @@ def test_medicine_cannot_link_another_users_prescription(db):
     updates = {"prescriptionIds": [str(theirs), str(mine)]}
     run(tool_store.update_cabinet_item(item_id, str(ME), updates))
     assert db.cabinet_items.docs[0]["prescriptionIds"] == [mine]
+
+
+@pytest.mark.parametrize("route", ["/customer/cabinet", '"/customer/cabinet"', "customer/cabinet/"])
+def test_step_text_quotes_the_route_once(route):
+    message = run(Tools(str(ME)).get_tool_message("get_view_data", {"route": route}, "past"))
+    assert message == 'Synchronized data for "/customer/cabinet".'
+
+
+def test_step_text_quotes_search_words_but_not_times():
+    tools = Tools(str(ME))
+    search = run(tools.get_tool_message("search_products", {"query": "Aspirin"}, "past"))
+    reminder = run(tools.get_tool_message("add_reminder", {"time": "08:00"}, "past"))
+    assert search == 'Searched catalog for "Aspirin".'
+    assert reminder == "Reminder set for medication at 08:00."
+
+
+def test_quoted_route_reads_the_same_page_as_a_plain_one(db):
+    tools = Tools(str(ME))
+    quoted = run(tools.get_view_data('"/customer/cabinet"'))
+    assert quoted == run(tools.get_view_data("/customer/cabinet"))
+
+
+def guide(name=None, route="/customer/prescriptions", role="customer"):
+    return run(Tools(str(ME), role=role, current_route=route).get_page_guide(name))
+
+
+def test_every_page_and_guide_file_match():
+    files = set(Tools._guide_files())
+    assert files == set(PAGE_GUIDES.values()) | set(DETAIL_GUIDES.values())
+    for route, filename in PAGE_GUIDES.items():
+        assert f"Manual for {filename} loaded" in guide(route=route)
+    for prefix, filename in DETAIL_GUIDES.items():
+        assert f"Manual for {filename} loaded" in guide(route=f"{prefix}abc123")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "customer-notifications.md",
+        "customer-notifications",
+        "Notifications",
+        "customer_notifications",
+        '"/customer/notifications"',
+        "/customer/notifications?type=all",
+    ],
+)
+def test_guide_is_found_by_file_name_short_name_or_route(name):
+    assert "Manual for customer-notifications.md loaded" in guide(name)
+
+
+def test_short_guide_name_follows_the_role():
+    assert "Manual for manufacturer-settings.md loaded" in guide("settings", role="manufacturer")
+
+
+@pytest.mark.parametrize("name", ["../.env", "../config.py", "..\\config.py", "/../config.py", "C:\\Windows\\win.ini", "nope"])
+def test_guide_lookup_cannot_leave_its_folder(name):
+    answer = guide(name)
+    assert answer.startswith("STATUS: ERROR")
+    assert "customer-notifications.md (page /customer/notifications)" in answer
+
+
+def test_step_text_names_the_requested_guide():
+    tools = Tools(str(ME), current_route="/customer/prescriptions")
+    message = run(tools.get_tool_message("get_page_guide", {"guide_name": "notifications"}, "past"))
+    assert message == 'Checked the page guide for "/customer/notifications".'
+
+
+def test_a_looked_up_page_gets_its_button_when_the_answer_has_none():
+    tools = Tools(str(ME), current_route="/customer/prescriptions")
+    run(tools.get_page_guide())
+    assert tools.missing_page_buttons("You are on Prescriptions.") == ""
+
+    run(tools.get_page_guide("notifications"))
+    button = "\n\n[Open Notifications](/customer/notifications)"
+    assert tools.missing_page_buttons("Open the Notifications page.") == button
+    for only_mentioned in (
+        "Go to **/customer/notifications**",
+        "The [Notifications](/customer/notifications) page lists your alerts.",
+    ):
+        assert tools.missing_page_buttons(only_mentioned) == button
+    for linked in (
+        "Here: [action:navigate|href:/customer/notifications|label:Open]",
+        "Here: [Open](/customer/notifications)",
+        "Here: [Open](href:/customer/notifications)",
+        "**Next step:** open [Notifications](/customer/notifications) and read the recall.",
+    ):
+        assert tools.missing_page_buttons(linked) == ""
+
+
+def test_pages_with_an_id_or_shared_guides_get_no_button():
+    tools = Tools(str(ME), current_route="/customer")
+    run(tools.get_page_guide("/customer/cabinet/abc123"))
+    run(tools.get_page_guide("/login"))
+    assert tools.missing_page_buttons("Done.") == ""
+
+
+# Names of notification types that guides explain, not tools
+NOTIFICATION_TYPES = {"batch_recall", "medicine_expiry", "dose_reminder", "missed_dose", "low_stock"}
+
+
+@pytest.mark.parametrize("role", ["customer", "manufacturer"])
+def test_guides_and_prompts_only_promise_tools_that_exist(role):
+    tools = {tool.name for tool in Tools(str(ME), role=role).get_tools()}
+    prompt = CUSTOMER_SYSTEM_PROMPT if role == "customer" else MANUFACTURER_SYSTEM_PROMPT
+    texts = {"prompt": prompt}
+    for name in Tools._guide_files():
+        if name.startswith(role):
+            texts[name] = Path(TUTORIALS_DIR, name).read_text(encoding="utf-8")
+    for source, text in texts.items():
+        mentioned = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)", text))
+        assert mentioned - tools - NOTIFICATION_TYPES == set(), source

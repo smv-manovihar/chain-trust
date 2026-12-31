@@ -1,4 +1,5 @@
 import os
+import re
 import json
 from enum import Enum
 from functools import wraps
@@ -9,6 +10,64 @@ from tool_store import tool_store
 from utils.file_reader import DocumentError, fetch_and_parse
 
 # --- Argument Schemas ---
+
+
+TUTORIALS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tutorials")
+
+# Which guide explains which page. Longer prefixes with an id are in DETAIL_GUIDES.
+PAGE_GUIDES = {
+    "/": "landing.md",
+    "/customer": "customer-dashboard.md",
+    "/customer/cabinet": "customer-cabinet.md",
+    "/customer/cabinet/add": "customer-cabinet-add.md",
+    "/customer/agent": "customer-agent.md",
+    "/customer/notifications": "customer-notifications.md",
+    "/customer/prescriptions": "customer-prescriptions.md",
+    "/customer/settings": "customer-settings.md",
+    "/manufacturer": "manufacturer-dashboard.md",
+    "/manufacturer/batches": "manufacturer-batches.md",
+    "/manufacturer/batches/new": "manufacturer-batches-new.md",
+    "/manufacturer/products": "manufacturer-products.md",
+    "/manufacturer/products/new": "manufacturer-products-new.md",
+    "/manufacturer/agent": "manufacturer-agent.md",
+    "/manufacturer/notifications": "manufacturer-notifications.md",
+    "/manufacturer/analytics": "manufacturer-analytics.md",
+    "/manufacturer/analytics/scans": "manufacturer-analytics-scans.md",
+    "/manufacturer/settings": "manufacturer-settings.md",
+    "/verify": "verify.md",
+    "/login": "auth.md",
+    "/register": "auth.md",
+    "/forgot-password": "auth.md",
+    "/reset-password": "auth.md",
+    "/verify-email": "auth.md",
+    "/auth/force-change-password": "auth.md",
+}
+# Text of the button the service adds itself
+PAGE_NAMES = {
+    "/customer": "Dashboard",
+    "/customer/cabinet": "My Medicines",
+    "/customer/cabinet/add": "Add Medicine",
+    "/customer/prescriptions": "Prescriptions",
+    "/customer/agent": "AI Agent",
+    "/customer/notifications": "Notifications",
+    "/customer/settings": "Settings",
+    "/manufacturer": "Dashboard",
+    "/manufacturer/products": "Products",
+    "/manufacturer/products/new": "Add Product",
+    "/manufacturer/batches": "Batches",
+    "/manufacturer/batches/new": "New Batch",
+    "/manufacturer/analytics": "Analytics",
+    "/manufacturer/analytics/scans": "Scan Details",
+    "/manufacturer/agent": "AI Agent",
+    "/manufacturer/notifications": "Notifications",
+    "/manufacturer/settings": "Settings",
+    "/verify": "Verify Product",
+}
+DETAIL_GUIDES = {
+    "/customer/cabinet/": "customer-cabinet-id.md",
+    "/manufacturer/batches/": "manufacturer-batches-id.md",
+    "/manufacturer/products/": "manufacturer-products-id.md",
+}
 
 
 class SortOrder(str, Enum):
@@ -43,7 +102,7 @@ class GetPageGuidesListArgs(BaseModel):
 class GetPageGuideArgs(BaseModel):
     guide_name: Optional[str] = Field(
         default=None,
-        description="[Optional] Specific guide filename (e.g., 'customer-cabinet.md'). If omitted, the tool resolves the guide based on the user's current page/route.",
+        description="[Optional] The page to explain: its route (e.g. '/customer/notifications') or guide name (e.g. 'customer-notifications.md'). If omitted, the user's current page is used.",
     )
 
 
@@ -456,6 +515,8 @@ class Tools:
     ):
         self.user_id = user_id
         self.role = role.lower()
+        # Pages whose guide the assistant read while answering
+        self.guided_routes: list[str] = []
         self.current_route = current_route
         self.query_params = query_params or {}
         self.user_timezone = user_timezone
@@ -472,10 +533,58 @@ class Tools:
         except Exception:
             return f"Medication {medicine_id}"
 
+    @staticmethod
+    def _unquote(value) -> str:
+        """The model sometimes sends a value wrapped in its own quotes."""
+        return str(value).strip().strip("\"'`").strip()
+
     def _normalize_route(self, route: str) -> str:
         if not route:
             return "/"
-        return "/" + route.strip("/")
+        return "/" + self._unquote(route).strip("/")
+
+    @staticmethod
+    def _guide_files() -> list[str]:
+        if not os.path.isdir(TUTORIALS_DIR):
+            return []
+        return sorted(f for f in os.listdir(TUTORIALS_DIR) if f.endswith(".md"))
+
+    @staticmethod
+    def _guide_route(filename: str) -> str | None:
+        """The page a guide is about, or None when it covers several."""
+        routes = [r for r, f in PAGE_GUIDES.items() if f == filename]
+        routes += [f"{r}[id]" for r, f in DETAIL_GUIDES.items() if f == filename]
+        return routes[0] if len(routes) == 1 else None
+
+    def _guide_list(self) -> str:
+        lines = []
+        for name in self._guide_files():
+            route = self._guide_route(name)
+            lines.append(f"- {name}" + (f" (page {route})" if route else ""))
+        return "\n".join(lines)
+
+    def _find_guide(self, name: str | None) -> str | None:
+        """Accepts a file name, a short name such as "notifications", or a route.
+
+        Only ever returns a file from the tutorials folder, because the name
+        comes from the model and must not reach other files.
+        """
+        wanted = self._unquote(name or self.current_route or "/")
+        files = self._guide_files()
+        if wanted.startswith("/") or "/" in wanted:
+            route = self._normalize_route(wanted.split("?")[0])
+            guide = PAGE_GUIDES.get(route) or next(
+                (f for prefix, f in DETAIL_GUIDES.items() if route.startswith(prefix)),
+                None,
+            )
+            return guide if guide in files else None
+
+        key = re.sub(r"[\s_]+", "-", wanted.lower()).removesuffix(".md")
+        portal = "customer" if self.role == "customer" else "manufacturer"
+        for candidate in (f"{key}.md", f"{portal}-{key}.md"):
+            if candidate in files:
+                return candidate
+        return None
 
     def _format_output(
         self,
@@ -485,6 +594,29 @@ class Tools:
     ) -> str:
         """Strict Markdown Return Template for Master Agentic Tool Architecture."""
         return f"STATUS: {status}\nMESSAGE: {message}\n\nDATA:\n{data if data else ''}"
+
+    def missing_page_buttons(self, answer: str) -> str:
+        """Buttons for pages the assistant looked up but did not link to.
+
+        Not every model follows the button instructions, so the answer to
+        "where is ...?" gets its button here when the model left it out.
+        """
+        page_link = r"\]\((?:href:)?/(?:customer|manufacturer|verify)[^)]*\)"
+        offers_a_page = (
+            "[action:navigate" in answer
+            or re.search(rf"{page_link}[\s*.]*$", answer)
+            or re.search(rf"next steps?\b[\s\S]*{page_link}", answer, re.IGNORECASE)
+        )
+        if offers_a_page:
+            return ""
+        current = self._normalize_route(self.current_route)
+        missing = [
+            route
+            for route in self.guided_routes
+            if route in PAGE_NAMES and route != current
+        ]
+        links = " ".join(f"[Open {PAGE_NAMES[route]}]({route})" for route in missing[:2])
+        return f"\n\n{links}" if links else ""
 
     async def get_tool_message(
         self,
@@ -500,7 +632,14 @@ class Tools:
         # Route awareness
         if not enriched_args.get("route"):
             enriched_args["route"] = self.current_route
-            
+        if enriched_args["route"]:
+            enriched_args["route"] = self._normalize_route(enriched_args["route"])
+        if name == "get_page_guide" and args.get("guide_name"):
+            guide = self._find_guide(args["guide_name"])
+            enriched_args["route"] = (
+                (self._guide_route(guide) or guide) if guide else args["guide_name"]
+            )
+
         # Medicine name resolution
         if name in ("add_reminder", "remove_reminder", "mark_dose_taken", "undo_dose", "update_medicine", "remove_medicine"):
             medicine_id = args.get("medicine_id")
@@ -521,6 +660,16 @@ class Tools:
                     if isinstance(prescriptions, list) and 0 <= (doc_id - 1) < len(prescriptions):
                         doc_label = prescriptions[doc_id - 1].get("label")
             enriched_args["doc_name"] = doc_label or f"Document [{doc_id}]"
+
+        # Names, routes and search words are shown in double quotes in every step
+        shown_args = {
+            key: value
+            if key == "time" or value == "medication"
+            else f'"{self._unquote(value)}"'
+            for key, value in enriched_args.items()
+        }
+        subject = args.get("product_id") or args.get("batch_number")
+        about_subject = f' for "{self._unquote(subject)}"' if subject else ""
 
         # 2. Define templates with placeholders
         templates = {
@@ -545,8 +694,8 @@ class Tools:
                 "past": "Listed your medications.",
             },
             "search_my_medicines": {
-                "present": "Searching for '{query}'...",
-                "past": "Searched for '{query}'.",
+                "present": "Searching for {query}...",
+                "past": "Searched for {query}.",
             },
             "add_medicine": {
                 "present": "Adding {name}...",
@@ -585,8 +734,8 @@ class Tools:
                 "past": "Read {doc_name}.",
             },
             "search_prescriptions": {
-                "present": "Searching prescriptions for '{query}'...",
-                "past": "Searched prescriptions for '{query}'.",
+                "present": "Searching prescriptions for {query}...",
+                "past": "Searched prescriptions for {query}.",
             },
             "get_product_info": {
                 "present": "Fetching info for product {product_id}...",
@@ -601,23 +750,23 @@ class Tools:
                 "past": "Listed production batches.",
             },
             "search_batches": {
-                "present": "Searching batches for '{query}'...",
-                "past": "Searched batches for '{query}'.",
+                "present": "Searching batches for {query}...",
+                "past": "Searched batches for {query}.",
             },
             "list_products": {
                 "present": "Listing catalog products...",
                 "past": "Listed catalog products.",
             },
             "search_products": {
-                "present": "Searching catalog for '{query}'...",
-                "past": "Searched catalog for '{query}'.",
+                "present": "Searching catalog for {query}...",
+                "past": "Searched catalog for {query}.",
             },
             "get_scan_geography": {
-                "present": "Analyzing geography" + (f" for {args.get('product_id') or args.get('batch_number')}" if args.get('product_id') or args.get('batch_number') else "") + "...",
+                "present": "Analyzing geography" + about_subject + "...",
                 "past": "Analyzed geography data.",
             },
             "get_threat_intelligence": {
-                "present": "Checking security threats" + (f" for {args.get('product_id') or args.get('batch_number')}" if args.get('product_id') or args.get('batch_number') else "") + "...",
+                "present": "Checking security threats" + about_subject + "...",
                 "past": "Checked security threats.",
             },
             "list_notifications": {
@@ -639,7 +788,7 @@ class Tools:
         )
         template = group.get(tense, group["present"])
         try:
-            return template.format(**enriched_args)
+            return template.format(**shown_args)
         except Exception:
             return template
 
@@ -693,97 +842,34 @@ class Tools:
     async def list_page_guides(self) -> str:
         """Returns a list of all available UI tutorials/manuals. **Use** to discover what pages can be explained."""
         try:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            tutorials_dir = os.path.join(base_dir, "tutorials")
-            if not os.path.exists(tutorials_dir):
-                return self._format_output("ERROR", "Tutorials directory not found.")
-
-            files = [f for f in os.listdir(tutorials_dir) if f.endswith(".md")]
-            if not files:
+            data = self._guide_list()
+            if not data:
                 return self._format_output("SUCCESS", "No page guides available.")
 
-            data = "\n".join([f"- {f}" for f in sorted(files)])
             return self._format_output(
-                "SUCCESS", f"Found {len(files)} available guides.", data
+                "SUCCESS", f"Found {len(data.splitlines())} available guides.", data
             )
         except Exception as e:
             return self._format_output("ERROR", f"Failed to list guides: {e}")
 
     async def get_page_guide(self, guide_name: str = None) -> str:
         """Retrieves the visual context and behavioral reference for a page. **Use** as your own guide on how to behave on the page. **CRITICAL**: Do not leak internal tool integration details to the user."""
-        filename = guide_name
-        route = self._normalize_route(self.current_route)
-
+        filename = self._find_guide(guide_name)
         if not filename:
-            # Static route mapping
-            route_map = {
-                "/": "landing.md",
-                "/customer": "customer-dashboard.md",
-                "/customer/cabinet": "customer-cabinet.md",
-                "/customer/cabinet/add": "customer-cabinet-add.md",
-                "/customer/agent": "customer-agent.md",
-                "/customer/notifications": "customer-notifications.md",
-                "/customer/prescriptions": "customer-prescriptions.md",
-                "/customer/settings": "customer-settings.md",
-                "/manufacturer": "manufacturer-dashboard.md",
-                "/manufacturer/batches": "manufacturer-batches.md",
-                "/manufacturer/batches/new": "manufacturer-batches-new.md",
-                "/manufacturer/products": "manufacturer-products.md",
-                "/manufacturer/products/new": "manufacturer-products-new.md",
-                "/manufacturer/agent": "manufacturer-agent.md",
-                "/manufacturer/notifications": "manufacturer-notifications.md",
-                "/manufacturer/analytics": "manufacturer-analytics.md",
-                "/manufacturer/analytics/scans": "manufacturer-analytics-scans.md",
-                "/manufacturer/settings": "manufacturer-settings.md",
-                "/verify": "verify.md",
-                "/login": "auth.md",
-                "/register": "auth.md",
-                "/forgot-password": "auth.md",
-                "/reset-password": "auth.md",
-                "/verify-email": "auth.md",
-            }
-            filename = route_map.get(route)
-
-            # Dynamic route matching (Fallthrough)
-            if not filename:
-                # Handle /manufacturer/batches/[batchNumber] or [id]
-                if (
-                    route.startswith("/manufacturer/batches/")
-                    and route != "/manufacturer/batches/new"
-                ):
-                    filename = "manufacturer-batches-id.md"
-                # Handle /manufacturer/products/[productId]
-                elif (
-                    route.startswith("/manufacturer/products/")
-                    and route != "/manufacturer/products/new"
-                    and route != "/manufacturer/products"
-                ):
-                    filename = "manufacturer-products-id.md"
-                # Handle /customer/cabinet/[id]
-                elif (
-                    route.startswith("/customer/cabinet/")
-                    and route != "/customer/cabinet"
-                    and route != "/customer/cabinet/add"
-                ):
-                    filename = "customer-cabinet-id.md"
-
-        if not filename:
+            wanted = self._unquote(guide_name) if guide_name else self.current_route
             return self._format_output(
                 "ERROR",
-                f"No guide automatically mapped for route '{route}'. FALLBACK: Use `list_page_guides` to see all available manuals and explicitly specify one via the 'guide_name' parameter.",
+                f"No guide found for '{wanted}'. Pass one of the names below as 'guide_name'.",
+                self._guide_list(),
             )
 
         try:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            path = os.path.join(base_dir, "tutorials", filename)
-            if not os.path.exists(path):
-                return self._format_output(
-                    "ERROR",
-                    f"Guide file '{filename}' not found. Verify the name using list_page_guides.",
-                )
-
+            path = os.path.join(TUTORIALS_DIR, filename)
             with open(path, "r", encoding="utf-8") as f:
                 content = f.read()
+                route = self._guide_route(filename)
+                if route and route not in self.guided_routes:
+                    self.guided_routes.append(route)
                 params_info = (
                     f" [Active URL Filters: {self.query_params}]"
                     if self.query_params

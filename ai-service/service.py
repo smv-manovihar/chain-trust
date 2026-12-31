@@ -96,6 +96,7 @@ class ChatService:
             )
 
             self.tools_instance.current_route = route
+            self.tools_instance.guided_routes = []
             self.tools_instance.query_params = query_params
             self.tools_instance.user_timezone = user_timezone
 
@@ -302,6 +303,16 @@ class ChatService:
                             "execution_time_ms": execution_time_ms,
                         },
                     )
+
+            buttons = self.tools_instance.missing_page_buttons(full_response)
+            if full_response.strip() and buttons:
+                full_response += buttons
+                await sse_manager.broadcast(
+                    session_id,
+                    "token",
+                    {"content": buttons, "message_id": assistant_message_id},
+                    save_to_buffer=True,
+                )
 
             # Save Output to DB using Store
             await self.chat_store.update_message(

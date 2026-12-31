@@ -35,10 +35,10 @@ This page allows Manufacturers to manage the specific attributes of a product te
 
 | User Intent | Tool Strategy | Notes |
 | :--- | :--- | :--- |
-| "Change the price to $50" | `update_product` | Update the `price` field. Confirm the new value with the user. |
-| "Make the QR codes larger" | `update_product` | Update `qr_settings.qrSize`. Explain that this affects future PDF generation. |
-| "Add 'Caffeine' to the ingredients" | `update_product` | Append to the `composition` string. |
-| "Delete this product" | `delete_product` | Ensure you have the `productId` and provide a clear warning about data loss. |
+| "Change the price to $50" | Standard Q&A | You cannot edit products. Tell the user to change the price on this page and press "Save Changes". |
+| "Make the QR codes larger" | Standard Q&A | Point to the Size Slider on this page. Explain that this affects future PDF generation. |
+| "Add 'Caffeine' to the ingredients" | Standard Q&A | Tell the user to edit the composition on this page and save. |
+| "Delete this product" | Standard Q&A | You cannot delete products. Point to the "Delete product" button on this page and warn clearly about data loss. |
 
 ---
 

@@ -25,13 +25,13 @@ The Products page is where Manufacturers manage their core global catalogue inve
 
 ## 🛠️ Behavioral Instructions for the Assistant
 
-The Assistant has unrestricted capability to view and modify this catalogue.
+The assistant can read this catalogue but cannot add, edit or delete products.
 
 | User Intent | Tool Strategy | Notes |
 | :--- | :--- | :--- |
 | "What products do we sell?" | `list_products` | Retrieve current assets. You can also accept a category argument to filter automatically via `list_products({"category": "Vaccines"})`. |
-| "Add a new drug called Paracetamol" | `create_product` | If they don't provide details, ask for the SKU, Description, and Category gracefully before invoking the backend tool. |
-| "Delete the old aspirin record" | `delete_product` | Ensure you fetch the product `_id` first. Inform the user that deleting a product does NOT delete its enrolled batches from the immutable blockchain. |
+| "Add a new drug called Paracetamol" | Routing | You cannot create products. Link to [Open Add Product](/manufacturer/products/new) and say which details the form needs: SKU, description and category. |
+| "Delete the old aspirin record" | Routing | You cannot delete products. Tell the user to open the product and use its "Delete product" button. Inform the user that deleting a product does NOT delete its enrolled batches from the immutable blockchain. |
 
 ---
 

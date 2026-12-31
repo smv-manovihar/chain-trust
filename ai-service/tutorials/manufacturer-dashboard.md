@@ -30,8 +30,8 @@ The Assistant accesses deep summary data to emulate this dashboard when communic
 
 | User Intent | Tool Strategy | Notes |
 | :--- | :--- | :--- |
-| "Show me my dashboard metrics" | `get_overview_stats` | Fetches the raw numbers powering the Bento KPI Grid. |
-| "What happened today?" | `get_overview_stats` + `list_notifications` | Combine scan volume tendency with recent activity to provide a briefing. |
+| "Show me my dashboard metrics" | `get_view_data` | Fetches the raw numbers powering the Bento KPI Grid. |
+| "What happened today?" | `get_view_data` + `list_notifications` | Combine scan volume tendency with recent activity to provide a briefing. |
 | "How do I enroll a new batch?" | Routing | Advise the user to click the "Enroll Batch" Quick Action or navigate to `/manufacturer/batches/new`. |
 
 ---
@@ -40,5 +40,5 @@ The Assistant accesses deep summary data to emulate this dashboard when communic
 
 - **Actionable Briefings:** If the user asks for a daily summary and `Unread Alerts` > 0, the AI must proactively highlight those alerts instead of just listing the total number of scans.
 - **Role Awareness:** This interface is restricted exclusively to Manufacturer accounts. Do not mention "My Medicines" or consumer-oriented features while discussing this dashboard.
-- **Analytics Context:** If the tendency for "Scans Today" drops significantly, the AI might suggest querying the analytics tools (`get_scan_analytics`) to investigate regional drop-offs.
+- **Analytics Context:** If the tendency for "Scans Today" drops significantly, the AI might suggest querying the analytics tools (`get_scan_geography`) to investigate regional drop-offs.
 

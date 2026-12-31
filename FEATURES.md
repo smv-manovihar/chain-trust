@@ -580,8 +580,8 @@ The agent is constructed in `ChatService` (`service.py`) as a LangChain ReAct ag
 | Tool | Description |
 |---|---|
 | `get_user_profile` | Fetches the user's profile: name, role, email, phone, address, auth provider, email verification status, and (for manufacturers) company name + domain. |
-| `list_page_guides` | Returns a list of all available tutorial `.md` file names from `/ai-service/tutorials/`. Used to discover what pages can be explained. |
-| `get_page_guide` | Reads the tutorial Markdown file for the user's current route. Falls back to a static `route → filename` map; accepts an optional explicit `guide_name`. Returns the full markdown content of the guide. |
+| `list_page_guides` | Returns all tutorial `.md` files in `/ai-service/tutorials/` with the page each one explains. Used to discover what pages can be explained. |
+| `get_page_guide` | Reads the tutorial Markdown file for the user's current page, or for the page given as `guide_name` (a route, a file name or a short name such as `notifications`). It only opens files in the tutorials folder. If the answer then offers no page, the service adds a link to it. The chat shows offered pages and the suggested follow-up questions as small buttons under the reply; pages that are only mentioned stay text links. |
 | `get_view_data` | Aggregates real-time MongoDB data mirroring what the user currently sees on their page. Accepts an optional `route` override and `params` dict. Used for situational awareness — not for global search. |
 | `list_notifications` | Returns up to 50 recent notifications for the user (alerts, recalls, stock warnings, system). |
 
