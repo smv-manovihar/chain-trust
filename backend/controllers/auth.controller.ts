@@ -20,6 +20,7 @@ import {
 	bySessionToken,
 	sessionCookieOptions,
 	SESSION_ENDED,
+	parseBrowserName,
 } from '../helpers/auth.helpers.js';
 import { getUserByEmail } from '../utils/user.utils.js';
 import {
@@ -541,14 +542,19 @@ export const getUserDevices = async (req: Request, res: Response): Promise<void>
 			userId: (req as any).user.id,
 			isActive: true,
 			expiresAt: { $gt: new Date() },
-		}).select('deviceInfo lastUsed expiresAt createdAt');
+		})
+			.select('deviceInfo lastUsed expiresAt createdAt accessTokens.token')
+			.sort({ lastUsed: -1 });
+		const accessToken = extractToken(req);
 
 		res.json({
 			devices: devices.map((device) => ({
 				id: device._id,
 				deviceName: device.deviceInfo.deviceName,
+				browser: parseBrowserName(device.deviceInfo.userAgent),
 				userAgent: device.deviceInfo.userAgent,
 				ipAddress: device.deviceInfo.ipAddress,
+				isCurrent: device.accessTokens.some(issued => issued.token === accessToken),
 				lastUsed: device.lastUsed,
 				expiresAt: device.expiresAt,
 				createdAt: device.createdAt,

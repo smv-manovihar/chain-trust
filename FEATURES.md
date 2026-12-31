@@ -64,7 +64,7 @@
 - `GET /api/auth/verify` / `GET /api/auth/me` — Returns the authenticated user's profile and role.
 
 ### 1.6 Device & Session Management
-- `GET /api/auth/devices` — Lists all active device sessions for the authenticated user (device name, last active timestamp, IP).
+- `GET /api/auth/devices` — Lists all active device sessions for the authenticated user (device name, browser, last active timestamp, IP) and marks the current one. Shown under Settings > Security, where a single device can be signed out.
 - `DELETE /api/auth/devices/:deviceId` — Revokes a single device session (remote logout).
 - `DELETE /api/auth/devices` — Revokes all device sessions ("Sign out of all devices" in Settings).
 - Revoked sessions stop working immediately, in the AI service too.

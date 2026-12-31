@@ -61,6 +61,24 @@ export async function logout(signal?: AbortSignal): Promise<void> {
   await client.post('/auth/logout', {}, { signal });
 }
 
+export interface DeviceSession {
+  id: string;
+  deviceName: string;
+  browser: string | null;
+  ipAddress: string;
+  isCurrent: boolean;
+  lastUsed: string;
+}
+
+export async function getDevices(signal?: AbortSignal): Promise<DeviceSession[]> {
+  const response = await client.get<{ devices: DeviceSession[] }>('/auth/devices', { signal });
+  return response.data.devices;
+}
+
+export async function logoutDevice(deviceId: string, signal?: AbortSignal): Promise<void> {
+  await client.delete(`/auth/devices/${deviceId}`, { signal });
+}
+
 export async function logoutAllDevices(signal?: AbortSignal): Promise<void> {
   await client.delete('/auth/devices', { signal });
 }

@@ -97,6 +97,16 @@ const parseDeviceName = (userAgent: string): string => {
 	return 'Unknown Device';
 };
 
+export const parseBrowserName = (userAgent: string): string | null => {
+	// Edge and Opera also call themselves Chrome, and Chrome calls itself Safari
+	if (/Edg(e|A|iOS)?\//.test(userAgent)) return 'Edge';
+	if (/OPR\//.test(userAgent)) return 'Opera';
+	if (/Firefox\/|FxiOS\//.test(userAgent)) return 'Firefox';
+	if (/Chrome\/|CriOS\//.test(userAgent)) return 'Chrome';
+	if (/Safari\//.test(userAgent)) return 'Safari';
+	return null;
+};
+
 export interface TokenResult {
 	accessToken: string;
 	refreshToken: string;

@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import { clearDB, skipWithoutMongod, startDB, stopDB } from './helpers/db.js';
 import { addUser, bucket, Client, login, mails, PASSWORD, startApp, stopApp } from './helpers/app.js';
-import { sessionCookieOptions } from '../helpers/auth.helpers.js';
+import { parseBrowserName, sessionCookieOptions } from '../helpers/auth.helpers.js';
 import transporter from '../config/nodemailer.config.js';
 import User from '../models/user.model.js';
 import Company from '../models/company.model.js';
@@ -133,6 +133,41 @@ describe('auth', { skip: skipWithoutMongod }, () => {
 			attacker.cookies.set('accessToken', 'j:{"$ne":null}');
 			await attacker.post('/auth/logout');
 			assert.equal((await victim.get('/auth/me')).status, 200);
+		});
+
+		test('one device can be signed out without touching the others', async () => {
+			const user = await addUser();
+			const [laptop, phone] = [await login(user.email), await login(user.email)];
+			const list = async () => (await laptop.get('/auth/devices')).body.devices as { id: string; isCurrent: boolean }[];
+
+			const before = await list();
+			assert.equal(before.length, 2);
+			assert.equal(before.filter(device => device.isCurrent).length, 1);
+			assert.equal(JSON.stringify(before).includes(phone.cookies.get('accessToken')!), false);
+
+			const other = before.find(device => !device.isCurrent)!;
+			assert.equal((await laptop.call('DELETE', `/auth/devices/${other.id}`)).status, 200);
+			assert.deepEqual((await list()).map(device => device.isCurrent), [true]);
+			assert.equal((await phone.get('/auth/me')).status, 401);
+			assert.equal((await phone.post('/auth/refresh', {})).status, 401);
+			assert.equal((await laptop.get('/auth/me')).status, 200);
+		});
+
+		test('the device of another user cannot be signed out', async () => {
+			const [mine, theirs] = [await login((await addUser()).email), await login((await addUser({ email: 'other@example.com' })).email)];
+			const [device] = (await theirs.get('/auth/devices')).body.devices;
+			assert.equal((await mine.call('DELETE', `/auth/devices/${device.id}`)).status, 404);
+			assert.equal((await theirs.get('/auth/me')).status, 200);
+		});
+
+		test('browsers are told apart although they imitate each other', () => {
+			const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+			assert.equal(parseBrowserName(chrome), 'Chrome');
+			assert.equal(parseBrowserName(`${chrome} Edg/140.0.0.0`), 'Edge');
+			assert.equal(parseBrowserName(`${chrome} OPR/120.0.0.0`), 'Opera');
+			assert.equal(parseBrowserName('Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1'), 'Safari');
+			assert.equal(parseBrowserName('Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0'), 'Firefox');
+			assert.equal(parseBrowserName(''), null);
 		});
 
 		test('signing out of all devices ends every session at once', async () => {

@@ -17,6 +17,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { WalletSettings } from "@/components/layout/wallet-settings";
 import { GoogleConnection } from "@/components/settings/google-connection";
 import { PasswordSettings } from "@/components/settings/password-settings";
+import { DeviceSessions } from "@/components/settings/device-sessions";
 import { DangerZoneSettings } from "@/components/settings/danger-zone-settings";
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
@@ -318,6 +319,7 @@ export default function ManufacturerSettingsPage() {
           >
             <GoogleConnection redirectPath="/manufacturer/settings" />
             <PasswordSettings />
+            <DeviceSessions />
 
             <Card className="border border-border opacity-50 bg-muted/[0.02]">
               <CardHeader>

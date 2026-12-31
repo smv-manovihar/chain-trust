@@ -16,6 +16,7 @@ import { User, Bell, Shield, Loader2, Lock, AlertCircle } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import { GoogleConnection } from "@/components/settings/google-connection";
 import { PasswordSettings } from "@/components/settings/password-settings";
+import { DeviceSessions } from "@/components/settings/device-sessions";
 import { DangerZoneSettings } from "@/components/settings/danger-zone-settings";
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
@@ -411,6 +412,7 @@ export default function CustomerSettingsPage() {
           >
             <GoogleConnection redirectPath="/customer/settings" />
             <PasswordSettings />
+            <DeviceSessions />
 
             <Card className="border border-border opacity-50 bg-muted/[0.02]">
               <CardHeader>
