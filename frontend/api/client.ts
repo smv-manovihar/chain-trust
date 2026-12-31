@@ -62,30 +62,28 @@ export const refreshToken = async (): Promise<string | null> => {
   }
 };
 
+// A 401 from these is the answer itself (wrong password, bad code), not an expired session
+const NO_REFRESH = ['/auth/refresh', '/auth/login', '/auth/register', '/auth/setup-account', '/auth/forgot-password', '/auth/reset-password', '/auth/verify-email', '/auth/resend-verification', '/auth/logout'];
+
 client.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
 
     // If 401 and we haven't already retried
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      // Don't intercept if the refresh itself failed
-      if (originalRequest.url === '/auth/refresh' || originalRequest.url?.includes('/auth/refresh')) {
-        return Promise.reject(error);
-      }
-
+    const skipRefresh = NO_REFRESH.some((path) => originalRequest?.url?.startsWith(path));
+    if (error.response?.status === 401 && !originalRequest._retry && !skipRefresh) {
       originalRequest._retry = true;
 
+      let refreshed = false;
       try {
-        const newToken = await refreshToken();
-        
-        // If we are using standard axios headers for token, update them here
-        // But here we rely on cookies mostly, or tokenStore for other clients.
-        
-        return client(originalRequest);
-      } catch (refreshError) {
-        return Promise.reject(refreshError);
+        await refreshToken();
+        refreshed = true;
+      } catch {
+        // Fall through and report the original error
       }
+      // Cookies carry the new token
+      if (refreshed) return client(originalRequest);
     }
 
     // Handle cancelled requests (AbortController)

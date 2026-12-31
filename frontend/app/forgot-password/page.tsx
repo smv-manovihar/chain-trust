@@ -59,7 +59,7 @@ export default function ForgotPasswordPage() {
       }, 2000);
     } catch (err: any) {
       const message =
-        err.response?.data?.message ||
+        err.message ||
         "Something went wrong. Please try again.";
       setError(message);
     } finally {

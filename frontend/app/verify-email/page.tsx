@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/auth-context";
 import { resendVerificationEmail } from "@/api/auth.api";
+import { dashboardPath } from "@/lib/dashboard-path";
 import { 
   InputOTP, 
   InputOTPGroup, 
@@ -66,7 +67,7 @@ function VerifyEmailContent() {
           // Small delay to show success state before redirecting
           setTimeout(() => {
             const currentRole = user?.role || "customer";
-            router.push(currentRole === "manufacturer" ? "/manufacturer" : "/customer");
+            router.push(dashboardPath(currentRole));
           }, 800);
           
         } catch (error: any) {
@@ -84,6 +85,13 @@ function VerifyEmailContent() {
     return () => verifyAbortRef.current?.abort();
   }, [token, isLinkVerified, verifyEmailWithToken, router, user?.role]);
 
+  // Verifying a link on a device that was signed out signs it in, which ends the
+  // effect above before it can redirect
+  useEffect(() => {
+    if (isLoading || !user?.isEmailVerified) return;
+    router.replace(dashboardPath(user.role));
+  }, [isLoading, user, router]);
+
   const handleOtpSubmit = async (value: string) => {
     if (value.length !== 6) return;
     
@@ -97,7 +105,7 @@ function VerifyEmailContent() {
       // Small delay to show success state
       setTimeout(() => {
         const currentRole = user?.role || "customer";
-        router.push(currentRole === "manufacturer" ? "/manufacturer" : "/customer");
+        router.push(dashboardPath(currentRole));
       }, 500);
       
     } catch (error: any) {

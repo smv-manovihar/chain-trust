@@ -14,9 +14,17 @@ import {
   ChevronLeft,
   AlertTriangle,
   CirclePlus,
+  CloudOff,
+  RotateCw,
 } from "lucide-react";
 import { verifyScan } from "@/api/batch.api";
 import { verifyOnBlockchain, deriveUnitHash } from "@/api/web3-client";
+import {
+  classifyBackendError,
+  isExpired,
+  isUnitInBatch,
+  parseUnitCode,
+} from "@/lib/verify-result";
 import { getVisitorId } from "@/lib/visitor";
 import { resolveMediaUrl } from "@/lib/media-url";
 import { cn } from "@/lib/utils";
@@ -68,6 +76,7 @@ interface ScanResult {
   };
   scanCount?: number;
   isRecalled?: boolean;
+  isExpired?: boolean;
   blockchainHash?: string;
   isSuspicious?: boolean;
   suspiciousReason?: string | null;
@@ -83,13 +92,14 @@ function InteractiveResultCard({
   isAuthenticated,
   isInvalid = false,
   isRecalled = false,
+  isExpired = false,
   errorTitle,
   errorDescription,
 }: {
   product: ScanResult["product"] | null;
   scanStats: {
     isSuspicious: boolean;
-    count: number;
+    count: number | null;
     blockchainHash: string;
     suspiciousReason?: string | null;
   };
@@ -97,9 +107,11 @@ function InteractiveResultCard({
   isAuthenticated: boolean;
   isInvalid?: boolean;
   isRecalled?: boolean;
+  isExpired?: boolean;
   errorTitle?: string;
   errorDescription?: string;
 }) {
+  const isBlocked = isInvalid || isRecalled || isExpired;
   const cardRef = useRef<HTMLDivElement>(null);
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
   const [glow, setGlow] = useState({ x: 0, y: 0, opacity: 0 });
@@ -161,7 +173,7 @@ function InteractiveResultCard({
         }}
         className={cn(
           "group relative overflow-hidden rounded-3xl p-6 sm:p-12 shadow-xl border transition-all duration-300 bg-card text-card-foreground",
-          isInvalid || isRecalled
+          isBlocked
             ? "border-destructive/30 shadow-destructive/10"
             : scanStats.isSuspicious
               ? "border-amber-500/30 shadow-amber-900/10"
@@ -171,7 +183,7 @@ function InteractiveResultCard({
         <div
           className={cn(
             "absolute inset-0 opacity-10 pointer-events-none z-0",
-            isInvalid || isRecalled
+            isBlocked
               ? "bg-destructive"
               : scanStats.isSuspicious
                 ? "bg-amber-500"
@@ -185,7 +197,7 @@ function InteractiveResultCard({
             style={{
               opacity: glow.opacity,
               background: `radial-gradient(circle 300px at ${glow.x}px ${glow.y}px, ${
-                isInvalid || isRecalled
+                isBlocked
                   ? "rgba(239, 68, 68, 0.15)"
                   : scanStats.isSuspicious
                     ? "rgba(245, 158, 11, 0.15)"
@@ -196,7 +208,7 @@ function InteractiveResultCard({
         )}
 
         <div className="absolute top-0 right-0 p-6 sm:p-12 opacity-5 pointer-events-none z-0">
-          {isInvalid || isRecalled ? (
+          {isBlocked ? (
             <AlertTriangle className="w-32 h-32 sm:w-48 sm:h-48" />
           ) : scanStats.isSuspicious ? (
             <AlertTriangle className="w-32 h-32 sm:w-48 sm:h-48" />
@@ -218,7 +230,7 @@ function InteractiveResultCard({
                 variant="outline"
                 className={cn(
                   "mb-4 px-3 py-1 font-bold text-[10px] backdrop-blur-sm",
-                  isInvalid || isRecalled
+                  isBlocked
                     ? "bg-destructive/10 text-destructive border-destructive/30"
                     : scanStats.isSuspicious
                       ? "bg-amber-500/10 text-amber-600 border-amber-500/30"
@@ -229,6 +241,8 @@ function InteractiveResultCard({
                   ? "Safety Recall • DO NOT USE"
                   : isInvalid
                     ? "Invalid Product • Warning"
+                    : isExpired
+                      ? "Expired • DO NOT USE"
                     : scanStats.isSuspicious
                       ? "Warning • High Scans"
                       : "Authentic Product"}
@@ -295,7 +309,7 @@ function VerifyContent() {
   const [loading, setLoading] = useState(false);
   const [product, setProduct] = useState<ScanResult["product"] | null>(null);
   const [scanStats, setScanStats] = useState({
-    count: 0,
+    count: 0 as number | null,
     blockchainHash: "",
     isSuspicious: false,
     suspiciousReason: "",
@@ -303,6 +317,7 @@ function VerifyContent() {
   const [verificationStatus, setVerificationStatus] = useState({
     isInvalid: false,
     isRecalled: false,
+    isExpired: false,
     errorTitle: "",
     errorDescription: "",
   });
@@ -315,7 +330,9 @@ function VerifyContent() {
     label: string;
   } | null>(null);
   const [showImageViewer, setShowImageViewer] = useState(false);
-  const [backendUnavailable, setBackendUnavailable] = useState(false);
+  const [backendNotice, setBackendNotice] = useState("");
+  // Set when the blockchain could not be asked: neither a good nor a bad result
+  const [isUnconfirmed, setIsUnconfirmed] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -359,27 +376,43 @@ function VerifyContent() {
     abortControllerRef.current = controller;
 
     setLoading(true);
+    setBackendNotice("");
+    setIsUnconfirmed(false);
+
+    const rejectCode = (errorTitle: string, errorDescription: string) => {
+      setProduct(null);
+      setScanStats({
+        count: 0,
+        blockchainHash: "",
+        isSuspicious: false,
+        suspiciousReason: "",
+      });
+      setVerificationStatus({
+        isInvalid: true,
+        isRecalled: false,
+        isExpired: false,
+        errorTitle,
+        errorDescription,
+      });
+      setScanned(true);
+    };
 
     try {
-      const parts = saltToVerify.split(":");
-      const batchSalt = parts[0];
-      const unitIndexStr = parts[1] || "0";
-      const providedUnitHash = parts[2];
-      const unitIndex = parseInt(unitIndexStr, 10);
+      const code = parseUnitCode(saltToVerify);
+      if (!code) {
+        rejectCode("Invalid QR Code", "This code is not a valid unit code.");
+        return;
+      }
+      const { batchSalt, unitIndex, unitHash: providedUnitHash } = code;
 
       // Client-side Integrity check
       if (providedUnitHash) {
         const expectedHash = await deriveUnitHash(batchSalt, unitIndex);
         if (providedUnitHash !== expectedHash) {
-          setVerificationStatus({
-            isInvalid: true,
-            isRecalled: false,
-            errorTitle: "Tampered QR Code",
-            errorDescription:
-              "This sequence has been altered. Cryptographic integrity check failed.",
-          });
-          setScanned(true);
-          setLoading(false);
+          rejectCode(
+            "Tampered QR Code",
+            "This sequence has been altered. Cryptographic integrity check failed.",
+          );
           return;
         }
       }
@@ -390,16 +423,55 @@ function VerifyContent() {
         controller.signal,
       );
 
-      if (!blockchainResult.isValid || !blockchainResult.record) {
-        setVerificationStatus({
-          isInvalid: true,
-          isRecalled: false,
-          errorTitle: "Product Not Found",
-          errorDescription:
-            "This product is not registered on the ChainTrust blockchain network.",
+      if (blockchainResult.isUnreachable) {
+        // The database can still name the product or know about a recall, but it
+        // cannot confirm that the product is genuine
+        const saved: ScanResult | null = await verifyScan(
+          saltToVerify,
+          getVisitorId(),
+          controller.signal,
+        ).catch((err: any) => {
+          if (err.name === "AbortError") throw err;
+          return null;
         });
+        const isBlockedInDatabase = !!(saved?.isRecalled || saved?.isExpired);
+        setProduct(saved?.product ?? null);
+        setScanStats({
+          count: saved?.scanCount ?? null,
+          blockchainHash: "Not checked",
+          isSuspicious: false,
+          suspiciousReason: "",
+        });
+        setVerificationStatus({
+          isInvalid: false,
+          isRecalled: !!saved?.isRecalled,
+          isExpired: !!saved?.isExpired,
+          errorTitle: "",
+          errorDescription: "",
+        });
+        if (isBlockedInDatabase) {
+          setBackendNotice(
+            "Could not reach the blockchain. This result comes from our database only.",
+          );
+        }
+        setIsUnconfirmed(!isBlockedInDatabase);
         setScanned(true);
-        setLoading(false);
+        return;
+      }
+
+      if (!blockchainResult.isValid || !blockchainResult.record) {
+        rejectCode(
+          "Product Not Found",
+          "This product is not registered on the ChainTrust blockchain network.",
+        );
+        return;
+      }
+
+      if (!isUnitInBatch(unitIndex, blockchainResult.record.quantity)) {
+        rejectCode(
+          "Unit Not In Batch",
+          "This unit number is outside the batch registered on the blockchain.",
+        );
         return;
       }
 
@@ -422,24 +494,23 @@ function VerifyContent() {
       };
 
       let finalStats = {
-        count: 1,
+        count: null as number | null,
         blockchainHash: blockchainResult.record.transactionHash || "Verified",
         isSuspicious: false,
         suspiciousReason: "",
       };
 
-      let isRecalled = blockchainResult.isRecalled;
+      const isRecalled = blockchainResult.isRecalled;
+      let expired = isExpired(blockchainResult.record.expiryDate);
 
       // 4. Enrich from Backend if possible
       try {
         const result: ScanResult = await verifyScan(
           saltToVerify,
           getVisitorId(),
-          undefined,
-          undefined,
           controller.signal,
         );
-        if (result.isValid && result.product) {
+        if (result.product) {
           finalProduct = { ...finalProduct, ...result.product };
           finalStats = {
             count: result.scanCount || 1,
@@ -447,23 +518,37 @@ function VerifyContent() {
             isSuspicious: result.isSuspicious || false,
             suspiciousReason: result.suspiciousReason || "",
           };
-        } else if (result.isRecalled && !blockchainResult.isValid) {
-          isRecalled = true;
-          if (result.product)
-            finalProduct = { ...finalProduct, ...result.product };
+          expired = expired || !!result.isExpired;
         }
-      } catch (err) {
-        console.warn(
-          "Backend metadata unavailable, relying on blockchain safety record.",
-        );
-        setBackendUnavailable(true);
+      } catch (err: any) {
+        if (err.name === "AbortError") throw err;
+        const failure = classifyBackendError(err);
+        // A recall on the blockchain is shown whatever the backend says
+        if (failure === "invalid" && !isRecalled) {
+          rejectCode("Verification Failed", err.message);
+          return;
+        }
+        if (failure === "batch_unknown") {
+          setBackendNotice(
+            "The manufacturer's record is no longer available, so the scan history of this unit could not be checked. Showing the blockchain record.",
+          );
+        } else if (failure === "rate_limited") {
+          setBackendNotice(
+            "Too many checks from this network. Showing blockchain records only; this scan was not tracked.",
+          );
+        } else if (failure === "unreachable") {
+          setBackendNotice(
+            "Primary database unavailable. Showing blockchain records only. High-precision scan tracking is currently offline.",
+          );
+        }
       }
 
       setProduct(finalProduct);
       setScanStats(finalStats);
       setVerificationStatus({
         isInvalid: false,
-        isRecalled: isRecalled,
+        isRecalled,
+        isExpired: expired,
         errorTitle: isRecalled ? "Safety Recall" : "",
         errorDescription: isRecalled
           ? "CRITICAL: This batch of medicines has been recalled by the manufacturer. Do not consume."
@@ -578,7 +663,11 @@ function VerifyContent() {
     );
   }
 
-  const isManufacturer = user?.role === "manufacturer";
+  const isBlocked =
+    verificationStatus.isInvalid ||
+    verificationStatus.isRecalled ||
+    verificationStatus.isExpired;
+  const isManufacturer = !!user && user.role !== "customer";
   const isMobileFullscreenCamera =
     isMobileDevice && scanView === "camera" && !scanned && !loading;
 
@@ -668,7 +757,11 @@ function VerifyContent() {
                     Verification result
                   </h2>
                   <p className="text-muted-foreground text-sm font-medium mt-1">
-                    Blockchain record confirmed for {product?.productName}
+                    {verificationStatus.isInvalid
+                      ? "This code did not pass verification"
+                      : isUnconfirmed || scanStats.blockchainHash === "Not checked"
+                        ? "Blockchain record not checked"
+                        : `Blockchain record confirmed for ${product?.productName}`}
                   </p>
                 </div>
 
@@ -684,7 +777,7 @@ function VerifyContent() {
                     <CirclePlus className="mr-2 h-5 w-5 sm:h-4 sm:w-4" />
                     Scan new
                   </Button>
-                  {!isManufacturer && (
+                  {!isManufacturer && !isUnconfirmed && !verificationStatus.isInvalid && (
                     <Button
                       onClick={handleSaveToCabinet}
                       className="rounded-full shadow-lg shadow-primary/20 bg-primary hover:bg-primary/90 px-6 transition-all duration-300 w-full sm:w-auto h-12 sm:h-10 active:scale-95"
@@ -699,12 +792,43 @@ function VerifyContent() {
                 </div>
               </div>
 
+              {isUnconfirmed ? (
+                <Card className="p-6 sm:p-8 rounded-3xl border-border/50 bg-muted/50 shadow-sm flex flex-col items-center text-center gap-3">
+                  <CloudOff
+                    className="h-8 w-8 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <h3 className="text-xl font-black">
+                    Could Not Reach the Blockchain
+                  </h3>
+                  <p className="text-sm text-muted-foreground max-w-md">
+                    We could not check this medicine right now. This says
+                    nothing about whether it is genuine. Check your connection
+                    and try again.
+                  </p>
+                  {product && (
+                    <p className="text-sm text-muted-foreground max-w-md">
+                      Only our database could be checked. It lists this code as
+                      unit #{product.unitNumber} of {product.productName}.
+                    </p>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleScan()}
+                    className="rounded-full px-4 font-bold active:scale-95 transition-all"
+                  >
+                    <RotateCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Try Again
+                  </Button>
+                </Card>
+              ) : (
               <div className="flex-1 flex flex-col gap-6 sm:gap-8 pb-12">
-                {backendUnavailable && (
+                {backendNotice && (
                   <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex items-center gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
                     <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
-                    <p className="text-sm font-medium text-amber-900">
-                      Primary database unavailable. Showing blockchain records only. High-precision scan tracking is currently offline.
+                    <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                      {backendNotice}
                     </p>
                   </div>
                 )}
@@ -715,6 +839,7 @@ function VerifyContent() {
                   isAuthenticated={isAuthenticated}
                   isInvalid={verificationStatus.isInvalid}
                   isRecalled={verificationStatus.isRecalled}
+                  isExpired={verificationStatus.isExpired}
                   errorTitle={verificationStatus.errorTitle}
                   errorDescription={verificationStatus.errorDescription}
                 />
@@ -776,8 +901,7 @@ function VerifyContent() {
                       "sm:col-span-3 p-6 sm:p-8 border rounded-3xl flex flex-col md:flex-row items-start md:items-center gap-6 shadow-sm",
                       scanStats.isSuspicious
                         ? "bg-amber-500/5 border-amber-500/30"
-                        : verificationStatus.isInvalid ||
-                            verificationStatus.isRecalled
+                        : isBlocked
                           ? "bg-destructive/5 border-destructive/30"
                           : "bg-green-500/5 border-green-500/30",
                     )}
@@ -785,16 +909,14 @@ function VerifyContent() {
                     <div
                       className={cn(
                         "h-16 w-16 sm:h-20 sm:w-20 rounded-full flex items-center justify-center shrink-0 shadow-inner",
-                        verificationStatus.isInvalid ||
-                          verificationStatus.isRecalled
+                        isBlocked
                           ? "bg-destructive/20"
                           : scanStats.isSuspicious
                             ? "bg-amber-500/20"
                             : "bg-green-500/20",
                       )}
                     >
-                      {verificationStatus.isInvalid ||
-                      verificationStatus.isRecalled ? (
+                      {isBlocked ? (
                         <AlertTriangle
                           className="h-8 w-8 sm:h-10 sm:w-10 text-destructive"
                           aria-hidden="true"
@@ -816,8 +938,7 @@ function VerifyContent() {
                         <span
                           className={cn(
                             "text-[10px] font-black px-2 py-0.5 rounded-full border",
-                            verificationStatus.isInvalid ||
-                              verificationStatus.isRecalled
+                            isBlocked
                               ? "text-destructive border-destructive/30 bg-destructive/10"
                               : scanStats.isSuspicious
                                 ? "text-amber-600 border-amber-500/30 bg-amber-500/10"
@@ -828,6 +949,8 @@ function VerifyContent() {
                             ? "Public Recall"
                             : verificationStatus.isInvalid
                               ? "Security Alert"
+                              : verificationStatus.isExpired
+                                ? "Expired"
                               : scanStats.isSuspicious
                                 ? "Suspicion Alert"
                                 : "Authentic Status"}
@@ -838,6 +961,8 @@ function VerifyContent() {
                           ? "RECALLED: Batch of medicines flagged unsafe"
                           : verificationStatus.isInvalid
                             ? "Security Warning: Invalid entry"
+                            : verificationStatus.isExpired
+                              ? "EXPIRED: Do not use this medicine"
                             : scanStats.isSuspicious
                               ? "High scan activity warning"
                               : "Verified secure & authentic"}
@@ -858,7 +983,7 @@ function VerifyContent() {
                             : "text-primary",
                         )}
                       >
-                        {scanStats.count}
+                        {scanStats.count ?? "–"}
                       </p>
                     </div>
                   </Card>
@@ -908,6 +1033,7 @@ function VerifyContent() {
                   </Card>
                 </div>
               </div>
+              )}
             </div>
           </div>
         )}
@@ -967,7 +1093,7 @@ export default function VerifyPage() {
     return <LoadingScreen />;
   }
 
-  const isManufacturer = user?.role === "manufacturer";
+  const isManufacturer = !!user && user.role !== "customer";
   const navGroups = isManufacturer
     ? MANUFACTURER_NAV_GROUPS
     : CUSTOMER_NAV_GROUPS;

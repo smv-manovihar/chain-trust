@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardPath } from "@/lib/dashboard-path";
 import React from "react";
 import Link from "next/link";
 import { Header } from "@/components/layout/header";
@@ -25,7 +26,7 @@ export default function Home() {
 
   const getDashboardLink = () => {
     if (!user) return "/login";
-    return user.role === "manufacturer" ? "/manufacturer" : "/customer";
+    return dashboardPath(user.role);
   };
 
   const memberFeatures = [
@@ -309,7 +310,7 @@ export default function Home() {
                     className="relative h-14 px-8 rounded-full text-lg shadow-lg border-blue-500/30 hover:bg-blue-500/10 hover:border-blue-500/50 transition-all text-blue-600 dark:text-blue-400 group"
                     asChild
                   >
-                    <Link href="/manufacturer/register">
+                    <Link href="/register?role=manufacturer">
                       Apply as Manufacturer
                     </Link>
                   </Button>

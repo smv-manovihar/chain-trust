@@ -11,7 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Shield, LogOut, Loader2 } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
-import { deleteAccount } from "@/api";
+import { deleteAccount, logoutAllDevices } from "@/api";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -32,6 +32,17 @@ interface DangerZoneSettingsProps {
 export function DangerZoneSettings({ role }: DangerZoneSettingsProps) {
   const { logout } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
+
+  const handleSignOutEverywhere = async () => {
+    try {
+      await logoutAllDevices();
+    } catch (error) {
+      toast.error("Could not sign out of all devices. Try again.");
+      return;
+    }
+    // Clears this browser's state and redirects
+    await logout();
+  };
 
   const handleDeleteAccount = async () => {
     setIsLoading(true);
@@ -67,7 +78,7 @@ export function DangerZoneSettings({ role }: DangerZoneSettingsProps) {
           <Button
             variant="outline"
             className="w-full justify-start gap-3 rounded-2xl h-14 px-6 font-bold border-destructive/10 text-destructive hover:bg-destructive/5 transition-all"
-            onClick={logout}
+            onClick={handleSignOutEverywhere}
           >
             <LogOut className="h-5 w-5" />
             Sign out of all devices

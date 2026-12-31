@@ -1,6 +1,7 @@
 import Web3 from 'web3';
 import ChainTrustABI from './ChainTrust.json';
 import { hashSHA256 } from '@/lib/crypto-utils';
+import { isBatchNotFoundError } from '@/lib/verify-result';
 
 declare global {
   interface Window {
@@ -59,10 +60,13 @@ export interface BlockchainRecord {
   blockNumber: number;
   images: string[];
   expiryDate?: number;
+  quantity: number;
 }
 
 export interface VerificationResult {
   isValid: boolean;
+  /** The blockchain could not be asked, which says nothing about the product. */
+  isUnreachable?: boolean;
   isRecalled: boolean;
   record: BlockchainRecord | null;
   verificationDate: number;
@@ -81,6 +85,7 @@ export const getContract = () => {
 
 // RPC Read Timeout: Used only for non-interactive state-viewing calls (.call()) to prevent UI hangs if the RPC provider is unresponsive.
 const RPC_READ_TIMEOUT = 120000; // 120 seconds
+const VERIFY_TIMEOUT = 30000; // A person is waiting for the result
 const withTimeout = (promise: Promise<any>, timeoutMs: number = RPC_READ_TIMEOUT) => {
     return Promise.race([
         promise,
@@ -101,11 +106,6 @@ export const requestExecutionAccounts = async () => {
         if (accounts.length > 0) return accounts;
     }
     throw new Error("No wallet provider found. Install MetaMask or ensure Ganache is running.");
-};
-
-// Generate salt value based on product info
-export const generateSalt = async (productId: string, brandName: string): Promise<string> => {
-    return hashSHA256(`${productId}-${brandName}`);
 };
 
 export interface BatchData {
@@ -160,6 +160,16 @@ export const registerBatchOnChain = async (batchData: BatchData, deployerAccount
  * Interacts with the actual blockchain node via Web3
  */
 export async function verifyOnBlockchain(batchSalt: string, signal?: AbortSignal): Promise<VerificationResult> {
+  const failure = (warning: string): VerificationResult => ({
+    isValid: false,
+    isRecalled: false,
+    record: null,
+    verificationDate: Date.now(),
+    trustScore: 0,
+    warnings: [warning],
+  });
+  const notFound = () => failure('Product not found on the secure public ledger. This may be a counterfeit.');
+
   try {
     const contract = getContract();
     const activeWeb3 = web3;
@@ -173,9 +183,8 @@ export async function verifyOnBlockchain(batchSalt: string, signal?: AbortSignal
         throw err;
     }
 
-      try {
         // Query using bytes32 salt with timeout (Reliability FIX-003)
-        const batch: any = await withTimeout(contract.methods.getBatch(formatBytes32(batchSalt)).call());
+        const batch: any = await withTimeout(contract.methods.getBatch(formatBytes32(batchSalt)).call(), VERIFY_TIMEOUT);
 
         if (signal?.aborted) {
             const err = new Error('Verification aborted');
@@ -184,9 +193,7 @@ export async function verifyOnBlockchain(batchSalt: string, signal?: AbortSignal
         }
 
         // Check if it exists
-        if (!batch.exists) {
-          throw new Error("Batch data is marked as invalid/deleted.");
-        }
+        if (!batch.exists) return notFound();
 
       const isRecalled = !!batch.isRecalled;
       const trustScore = isRecalled ? 0 : 100;
@@ -200,8 +207,9 @@ export async function verifyOnBlockchain(batchSalt: string, signal?: AbortSignal
         timestamp: Number(batch.manufactureDate) * 1000,
         status: isRecalled ? 'minted' : 'verified', // If recalled, status effectively dropped to basic minted state (or we could add a 'recalled' status)
         transactionHash: 'Verified On-Chain', 
-        blockNumber: Number(await activeWeb3.eth.getBlockNumber()), 
+        blockNumber: Number(await activeWeb3.eth.getBlockNumber().catch(() => 0)), 
         images: [],
+        quantity: Number(batch.quantity),
         expiryDate: Number(batch.expiryDate) > 0 ? Number(batch.expiryDate) * 1000 : undefined,
       }
 
@@ -214,45 +222,15 @@ export async function verifyOnBlockchain(batchSalt: string, signal?: AbortSignal
         warnings,
       };
 
-    } catch (e: any) {
-        if (e.name === 'AbortError') return {
-          isValid: false,
-          isRecalled: false,
-          record: null,
-          verificationDate: Date.now(),
-          trustScore: 0,
-          warnings: ['Verification process was interrupted.'],
-        };
-        
-        console.warn(`Blockchain query failed [RPC: ${(web3?.eth.currentProvider as any)?.host || 'unknown'}]:`, e.message);
-        
-        return {
-          isValid: false,
-          isRecalled: false,
-          record: null,
-          verificationDate: Date.now(),
-          trustScore: 0,
-          warnings: [
-            e.message.includes('timeout') 
-              ? 'Verification timed out. The secure ledger is responding slowly.'
-              : `Product not found on the secure public ledger (${e.message}). This may be a counterfeit.`
-          ],
-        }
-    }
   } catch (error: any) {
     if (error.name === 'AbortError') throw error;
-    
-    if (error.name !== 'AbortError') {
-        console.error("Blockchain Connection Error:", error);
-    }
+    if (isBatchNotFoundError(error)) return notFound();
+
+    console.error("Blockchain Connection Error:", error);
     return {
-      isValid: false,
-      isRecalled: false,
-      record: null,
-      verificationDate: Date.now(),
-      trustScore: 0,
-      warnings: [`Unable to reach the secure verification network (${error.message}). Please check your connection.`],
-    }
+      ...failure(`Unable to reach the secure verification network (${error.message}). Please check your connection.`),
+      isUnreachable: true,
+    };
   }
 }
 

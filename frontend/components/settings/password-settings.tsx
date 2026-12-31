@@ -28,7 +28,7 @@ import { useAuth } from "@/contexts/auth-context";
 
 // Password schema is now dynamic within the component to handle hasPassword state
 
-export function PasswordSettings() {
+export function PasswordSettings({ onChanged }: { onChanged?: () => void }) {
   const { user, refreshUser } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
 
@@ -69,6 +69,7 @@ export function PasswordSettings() {
           : "You can now use this password to log in via email.",
       });
       await refreshUser();
+      onChanged?.();
       form.reset({
         currentPassword: "",
         newPassword: "",
@@ -76,8 +77,7 @@ export function PasswordSettings() {
       });
     } catch (error: any) {
       toast.error(hasPassword ? "Update Failed" : "Setup Failed", {
-        description:
-          error.response?.data?.message || "Something went wrong. Please try again.",
+        description: error.message || "Something went wrong. Please try again.",
       });
     } finally {
       setIsLoading(false);

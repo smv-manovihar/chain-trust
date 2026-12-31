@@ -273,15 +273,29 @@ export default function CreateBatchWizard() {
 
       // Step 3: Finalize status in backend
       setRegisterProgress(90);
-      await updateBatch(batchId!, {
-        status: "completed",
-        blockchainHash: txResult.transactionHash || txResult.blockHash,
-        wizardState: {}, // Clear wizard state on success
-      });
+      let confirmed = true;
+      try {
+        await updateBatch(batchId!, {
+          status: "completed",
+          blockchainHash: txResult.transactionHash || txResult.blockHash,
+          wizardState: {}, // Clear wizard state on success
+        });
+      } catch (finalizeError) {
+        // The transaction is already mined. Retrying here would register the
+        // batch a second time, so leave it for the server to confirm.
+        console.error("Failed to finalize batch", finalizeError);
+        confirmed = false;
+      }
 
       setRegisterProgress(100);
       setSuccessId(batchId!);
-      toast.success("Batch successfully committed to blockchain.");
+      if (confirmed) {
+        toast.success("Batch successfully committed to blockchain.");
+      } else {
+        toast.warning(
+          "Registered on the blockchain. The batch stays pending until the server confirms it, so do not enroll it again.",
+        );
+      }
 
       // FIX-003: Clear persistence on success
       clearProductPersistence();

@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardPath } from "@/lib/dashboard-path";
 import { LogOut, User, ChevronDown, LayoutDashboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/auth-context";
@@ -33,7 +34,7 @@ export function UserNav() {
 
   const getDashboardLink = () => {
     if (!user) return "/login";
-    return user.role === "manufacturer" ? "/manufacturer" : "/customer";
+    return dashboardPath(user.role);
   };
 
   if (isLoading) {
@@ -115,7 +116,7 @@ export function UserNav() {
           </DropdownMenuItem>
           <DropdownMenuItem
             className="cursor-pointer rounded-full py-2.5 px-3 focus:bg-primary/10 transition-colors focus:text-primary group mt-1"
-            onSelect={() => router.push(`/${user.role}/settings`)}
+            onSelect={() => router.push(`${dashboardPath(user.role)}/settings`)}
           >
             <div className="bg-background/50 p-1.5 rounded-full mr-3 group-hover:bg-primary/20 transition-colors shadow-sm border border-border/50">
               <User className="h-4 w-4" />

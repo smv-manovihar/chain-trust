@@ -41,8 +41,8 @@ export const getBatchQRData = async (batchNumber: string, page = 1, limit = 50, 
 	return response.data;
 };
 
-export const verifyScan = async (salt: string, visitorId: string, lat?: number, lng?: number, signal?: AbortSignal) => {
-	const response = await client.post('/batches/verify-scan', { salt, visitorId, lat, lng }, { signal });
+export const verifyScan = async (salt: string, visitorId: string, signal?: AbortSignal) => {
+	const response = await client.post('/batches/verify-scan', { salt, visitorId }, { signal });
 	return response.data;
 };
 
@@ -56,8 +56,12 @@ export const restoreBatch = async (batchNumber: string, transactionHash?: string
 	return response.data;
 };
 
-export const downloadBatchPDF = async (batchNumber: string, signal?: AbortSignal) => {
+// Matches the server's labels-per-file limit
+export const LABELS_PER_PDF = 5000;
+
+export const downloadBatchPDF = async (batchNumber: string, part = 1, signal?: AbortSignal) => {
 	const response = await client.get(`/batches/${batchNumber}/pdf`, {
+		params: { part },
 		responseType: 'blob',
 		signal
 	});

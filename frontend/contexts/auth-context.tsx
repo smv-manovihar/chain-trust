@@ -21,6 +21,7 @@ import {
   User,
 } from "@/api";
 import { toast } from "sonner";
+import { dashboardPath } from "@/lib/dashboard-path";
 
 interface AuthContextType {
   user: User | null;
@@ -119,6 +120,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
             !path.startsWith("/verify-email") &&
             !path.startsWith("/login") &&
             !path.startsWith("/register") &&
+            !path.startsWith("/auth/") &&
             !path.startsWith("/setup-account") &&
             path !== "/" &&
             !path.startsWith("/verify")
@@ -137,7 +139,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setError(null);
     } catch (err: any) {
       if (err.name === "AbortError") return;
-      setUser(null);
+      // Server or network trouble: keep whoever is signed in
+      setError(err.message || "Could not check your session");
     } finally {
       if (refreshAbortRef.current === controller) {
         setIsLoading(false);
@@ -165,7 +168,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       return (
         data.redirectUrl ||
-        (data.user.role === "manufacturer" ? "/manufacturer" : "/customer")
+        dashboardPath(data.user.role)
       );
     } catch (err: any) {
       setError(err.message || "Login failed");

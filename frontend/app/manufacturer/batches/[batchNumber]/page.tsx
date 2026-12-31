@@ -6,10 +6,12 @@ import {
   getBatch,
   getBatchQRData,
   downloadBatchPDF,
+  LABELS_PER_PDF,
   getBatchScanDetails,
   recallBatch,
   restoreBatch,
 } from "@/api/batch.api";
+import { recallProductOnChain, restoreProductOnChain } from "@/api/web3-client";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -142,14 +144,21 @@ export default function BatchDetailPage() {
     if (!batch) return;
     try {
       setIsDownloading(true);
-      const blob = await downloadBatchPDF(batchNumber);
-      const url = window.URL.createObjectURL(new Blob([blob]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `batch-${batch.batchNumber}-labels.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode?.removeChild(link);
+      // Large batches come as several files
+      const parts = Math.ceil(batch.quantity / LABELS_PER_PDF);
+      for (let part = 1; part <= parts; part++) {
+        const blob = await downloadBatchPDF(batchNumber, part);
+        const url = window.URL.createObjectURL(new Blob([blob]));
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute(
+          "download",
+          `batch-${batch.batchNumber}-labels${parts > 1 ? `-part-${part}-of-${parts}` : ""}.pdf`,
+        );
+        document.body.appendChild(link);
+        link.click();
+        link.parentNode?.removeChild(link);
+      }
       toast.success("PDF sheet generated successfully!");
     } catch (err) {
       console.error("PDF Download failed:", err);
@@ -235,23 +244,33 @@ export default function BatchDetailPage() {
       return;
     }
 
+    const loadingToast = toast.loading("Executing blockchain recall...");
     try {
-      const loadingToast = toast.loading("Executing blockchain recall...");
-      const { recallProductOnChain } = await import("@/api/web3-client");
       const receipt = await recallProductOnChain(
         batch.batchSalt,
         walletAddress,
       );
       const txHash = receipt.transactionHash;
 
-      await recallBatch(batch.batchNumber, txHash);
+      // The recall is on the blockchain from here on, whatever the server says
+      let unconfirmed = "";
+      try {
+        await recallBatch(batch.batchNumber, txHash);
+      } catch (err: any) {
+        unconfirmed = err.message;
+      }
 
-      const batchRes = await getBatch(batchNumber);
-      setBatch(batchRes.batch);
-      toast.dismiss(loadingToast);
-      toast.success("Batch successfully recalled.");
+      const batchRes = await getBatch(batchNumber).catch(() => null);
+      if (batchRes) setBatch(batchRes.batch);
+      if (unconfirmed) {
+        toast.warning(`Recalled on the blockchain. ${unconfirmed}`);
+      } else {
+        toast.success("Batch successfully recalled.");
+      }
     } catch (err: any) {
       toast.error(err.message || "Recall failed.");
+    } finally {
+      toast.dismiss(loadingToast);
     }
   };
 
@@ -261,23 +280,33 @@ export default function BatchDetailPage() {
       return;
     }
 
+    const loadingToast = toast.loading("Executing blockchain restoration...");
     try {
-      const loadingToast = toast.loading("Executing blockchain restoration...");
-      const { restoreProductOnChain } = await import("@/api/web3-client");
       const receipt = await restoreProductOnChain(
         batch.batchSalt,
         walletAddress,
       );
       const txHash = receipt.transactionHash;
 
-      await restoreBatch(batch.batchNumber, txHash);
+      // The restore is on the blockchain from here on, whatever the server says
+      let unconfirmed = "";
+      try {
+        await restoreBatch(batch.batchNumber, txHash);
+      } catch (err: any) {
+        unconfirmed = err.message;
+      }
 
-      const batchRes = await getBatch(batchNumber);
-      setBatch(batchRes.batch);
-      toast.dismiss(loadingToast);
-      toast.success("Batch successfully restored.");
+      const batchRes = await getBatch(batchNumber).catch(() => null);
+      if (batchRes) setBatch(batchRes.batch);
+      if (unconfirmed) {
+        toast.warning(`Restored on the blockchain. ${unconfirmed}`);
+      } else {
+        toast.success("Batch successfully restored.");
+      }
     } catch (err: any) {
       toast.error(err.message || "Restoration failed.");
+    } finally {
+      toast.dismiss(loadingToast);
     }
   };
 

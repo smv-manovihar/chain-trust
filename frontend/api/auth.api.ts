@@ -30,11 +30,6 @@ export async function register(userData: {
   return response.data;
 }
 
-export async function googleLogin(token: string, signal?: AbortSignal): Promise<AuthResponse> {
-  const response = await client.post<AuthResponse>('/auth/google-login', { token }, { signal });
-  return response.data;
-}
-
 export async function setupAccount(data: {
   userId: string;
   companyId: string;
@@ -51,22 +46,23 @@ export async function setupAccount(data: {
   return response.data;
 }
 
-export async function updateRole(role: 'customer' | 'manufacturer', signal?: AbortSignal): Promise<AuthResponse> {
-  const response = await client.post<AuthResponse>('/auth/update-role', { role }, { signal });
-  return response.data;
-}
-
 export async function getCurrentUser(signal?: AbortSignal): Promise<{ user: User; accessToken?: string } | null> {
   try {
     const response = await client.get<{ user: User; accessToken?: string }>('/auth/me', { signal });
     return response.data;
-  } catch (error) {
-    return null;
+  } catch (error: any) {
+    // Only a 401 means signed out; anything else says nothing about the session
+    if (error.status === 401) return null;
+    throw error;
   }
 }
 
 export async function logout(signal?: AbortSignal): Promise<void> {
   await client.post('/auth/logout', {}, { signal });
+}
+
+export async function logoutAllDevices(signal?: AbortSignal): Promise<void> {
+  await client.delete('/auth/devices', { signal });
 }
 
 export async function deleteAccount(signal?: AbortSignal): Promise<void> {

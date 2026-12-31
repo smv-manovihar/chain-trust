@@ -328,7 +328,7 @@ function ResetPasswordForm() {
       setConfirmedOtp("");
       setSubmitError("");
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to resend code.");
+      toast.error(err.message || "Failed to resend code.");
     } finally {
       setIsResending(false);
     }
@@ -357,7 +357,7 @@ function ResetPasswordForm() {
       toast.success("Password reset successfully");
       setTimeout(() => router.push("/login"), 2500);
     } catch (err: any) {
-      const message = err.response?.data?.message || "Failed to reset password.";
+      const message = err.message || "Failed to reset password.";
       setSubmitError(message);
       // If OTP was wrong/expired, send user back to OTP step
       if (message.toLowerCase().includes("code") || message.toLowerCase().includes("otp")) {

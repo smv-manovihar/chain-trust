@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -28,6 +28,12 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+// Set by the Google callback as ?error=
+const GOOGLE_ERRORS: Record<string, string> = {
+  account_deactivated: "This account is deactivated.",
+  email_not_verified: "Your Google email address is not verified.",
+};
+
 function LoginForm() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
@@ -41,6 +47,11 @@ function LoginForm() {
       password: "",
     },
   });
+
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get("error");
+    if (code) setError(GOOGLE_ERRORS[code] ?? "Google sign-in failed. Please try again.");
+  }, []);
 
   const onSubmit = async (data: LoginFormValues) => {
     setIsLoading(true);

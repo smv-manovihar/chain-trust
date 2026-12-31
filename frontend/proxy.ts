@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000') + '/api';
+// API_INTERNAL_URL: how this server reaches the API when the browser's URL does not work from here
+const API_URL = (process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000') + '/api';
 
 /**
  * Lightweight JWT expiration check (checks exp claim)
@@ -41,6 +42,8 @@ export async function proxy(request: NextRequest) {
   const isPublicRoute = path === '/manufacturer/register' || path === '/manufacturer/login';
 
   let currentToken = accessToken;
+  let refreshed: { accessToken?: string; refreshToken?: string } | null = null;
+  let sessionUnknown = false;
 
   // 1. ATTEMPT REFRESH: If accessToken is missing or expired, but refreshToken exists
   if ((!accessToken || isTokenExpired(accessToken)) && refreshToken) {
@@ -54,44 +57,46 @@ export async function proxy(request: NextRequest) {
       });
 
       if (response.ok) {
-        const data = await response.json();
-        
-        // Prepare response that will both let the request through AND set new cookies in the browser
-        const nextResponse = NextResponse.next();
-        
-        // Set new cookies in the response for the browser
-        const cookieOptions = {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === 'production',
-          sameSite: (process.env.NODE_ENV === 'production' ? 'strict' : 'lax') as 'strict' | 'lax',
-        };
-
-        if (data.accessToken) {
-          nextResponse.cookies.set('accessToken', data.accessToken, {
-            ...cookieOptions,
-            maxAge: 15 * 60, // 15 mins
-          });
-          currentToken = data.accessToken;
-        }
-
-        if (data.refreshToken) {
-          nextResponse.cookies.set('refreshToken', data.refreshToken, {
-            ...cookieOptions,
-            maxAge: 7 * 24 * 60 * 60, // 7 days (matching SLIDING_WINDOW_MS)
-          });
-        }
-
-        // Proceed to the original destination with updated session
-        return nextResponse;
+        refreshed = await response.json();
+        currentToken = refreshed?.accessToken ?? currentToken;
+      } else {
+        sessionUnknown = response.status !== 401;
       }
     } catch (err) {
+      sessionUnknown = true;
       console.error('[Middleware] Global refresh attempt failed:', err);
     }
   }
 
+  // Whatever the guard decides, the browser has to receive the rotated cookies:
+  // the old refresh token no longer works
+  const withSession = (response: NextResponse) => {
+    const cookieOptions = {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax' as const,
+    };
+    if (refreshed?.accessToken) {
+      response.cookies.set('accessToken', refreshed.accessToken, {
+        ...cookieOptions,
+        maxAge: 15 * 60, // 15 mins
+      });
+    }
+    if (refreshed?.refreshToken) {
+      response.cookies.set('refreshToken', refreshed.refreshToken, {
+        ...cookieOptions,
+        maxAge: 7 * 24 * 60 * 60, // 7 days (matching SLIDING_WINDOW_MS)
+      });
+    }
+    return response;
+  };
+
   // 2. AUTH GUARD: If still no valid token after refresh attempt
   if (!currentToken || isTokenExpired(currentToken)) {
-    if (isManufacturerRoute && !isPublicRoute) {
+    // The API is down or busy, which says nothing about the session: keep the cookies
+    if (sessionUnknown) return NextResponse.next();
+
+    if ((isManufacturerRoute && !isPublicRoute) || isCustomerRoute) {
       // Clear expired cookies and redirect to login
       const response = NextResponse.redirect(new URL('/login', request.url));
       response.cookies.delete('accessToken');
@@ -116,11 +121,11 @@ export async function proxy(request: NextRequest) {
     
     // Protect manufacturer routes
     if (isManufacturerRoute && decodedPayload.role !== 'manufacturer' && decodedPayload.role !== 'employee') {
-      return NextResponse.redirect(new URL('/customer', request.url));
+      return withSession(NextResponse.redirect(new URL('/customer', request.url)));
     }
     // Protect customer routes
     if (isCustomerRoute && decodedPayload.role !== 'customer') {
-      return NextResponse.redirect(new URL('/manufacturer', request.url));
+      return withSession(NextResponse.redirect(new URL('/manufacturer', request.url)));
     }
   } catch (err) {
     // Should not happen as we checked validity above, but safety redirect
@@ -129,7 +134,7 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  return withSession(NextResponse.next());
 }
 
 export const config = {
