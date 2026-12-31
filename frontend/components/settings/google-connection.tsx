@@ -76,7 +76,7 @@ export function GoogleConnection({
             <Button
               variant="outline"
               disabled
-              className="rounded-full h-10 px-5 gap-2 font-black text-[10px] bg-green-500/5 border-green-500/20 text-green-600 opacity-100 w-full sm:w-auto"
+              className="rounded-full h-10 px-5 gap-2 font-black text-[10px] bg-success/5 border-success/20 text-success disabled:opacity-100 w-full sm:w-auto"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
               Linked

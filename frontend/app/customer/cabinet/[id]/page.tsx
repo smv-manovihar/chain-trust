@@ -864,7 +864,7 @@ export default function MedicineDetailPage() {
         stats={
           <div className="flex items-center gap-2">
             {!medicine.isUserAdded && (
-              <Badge className="bg-emerald-500/10 text-emerald-600 border-none font-bold text-[10px] shrink-0">
+              <Badge className="bg-success/10 text-success border-none font-bold text-[10px] shrink-0">
                 Authentic
               </Badge>
             )}
@@ -959,7 +959,7 @@ export default function MedicineDetailPage() {
               className={cn(
                 "w-full rounded-full shadow-lg gap-3 h-12 font-black transition-all text-sm active:scale-[0.98]",
                 isDoseDoneToday
-                  ? "bg-green-500/10 text-green-700 border border-green-300/50 cursor-not-allowed shadow-none"
+                  ? "bg-success/10 text-success border border-success/30 cursor-not-allowed shadow-none"
                   : isDoseRecentlyTaken
                     ? "bg-muted text-muted-foreground border-border"
                     : "bg-emerald-500 hover:bg-emerald-600 text-white shadow-emerald-500/20",
@@ -1177,13 +1177,13 @@ export default function MedicineDetailPage() {
                             className={cn(
                               "h-10 w-10 rounded-full flex items-center justify-center",
                               log.wasPunctual
-                                ? "bg-emerald-500/10"
+                                ? "bg-success/10"
                                 : "bg-amber-500/10",
                             )}
                           >
                             {log.wasPunctual ? (
                               <CheckCircle2
-                                className="h-5 w-5 text-emerald-500"
+                                className="h-5 w-5 text-success"
                                 aria-hidden="true"
                               />
                             ) : (
@@ -1617,7 +1617,7 @@ export default function MedicineDetailPage() {
                                   />
                                 ) : (
                                   <ShieldCheck
-                                    className="mr-2 h-4 w-4 text-emerald-600"
+                                    className="mr-2 h-4 w-4 text-success"
                                     aria-hidden="true"
                                   />
                                 )}
@@ -1627,7 +1627,7 @@ export default function MedicineDetailPage() {
                                   <span>Pick a date</span>
                                 )}
                                 {!medicine.isUserAdded && (
-                                  <span className="ml-auto text-[10px] font-black text-emerald-600/60 uppercase tracking-tight">
+                                  <span className="ml-auto text-[10px] font-black text-success uppercase tracking-tight">
                                     Verified
                                   </span>
                                 )}
@@ -2030,7 +2030,7 @@ export default function MedicineDetailPage() {
                             variant="ghost"
                             size="icon"
                             onClick={() => removeImage(img)}
-                            className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg bg-destructive/20 backdrop-blur-md text-white hover:bg-destructive/80 border border-white/10"
+                            className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg bg-destructive/20 backdrop-blur-md text-white hover:bg-destructive/80 hover:text-destructive-foreground border border-white/10"
                             aria-label="Remove image"
                           >
                             <Trash2
@@ -2080,7 +2080,7 @@ export default function MedicineDetailPage() {
                       <Button
                         asChild
                         variant="outline"
-                        className="rounded-full border-emerald-500/30 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500 hover:text-white font-bold text-xs h-10 transition-all shadow-sm px-4"
+                        className="rounded-full border-success/30 bg-success/10 text-success hover:bg-emerald-500 hover:text-white font-bold text-xs h-10 transition-all shadow-sm px-4"
                       >
                         <Link href={`/verify?salt=${medicine.salt}`}>
                           View immutable proof

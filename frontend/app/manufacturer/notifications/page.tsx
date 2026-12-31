@@ -144,7 +144,7 @@ function NotificationsContent() {
       case "suspicious_scan":
         return <AlertTriangle className="h-5 w-5 text-destructive" />;
       case "scan_milestone":
-        return <Zap className="h-5 w-5 text-emerald-500" />;
+        return <Zap className="h-5 w-5 text-success" />;
       case "system":
         return <ShieldCheck className="h-5 w-5 text-blue-500" />;
       case "batch_recall":

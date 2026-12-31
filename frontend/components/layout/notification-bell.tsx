@@ -103,7 +103,7 @@ export function NotificationBell() {
       case "missed_dose":
         return <Clock className="h-4 w-4 text-orange-500" />;
       case "scan_milestone":
-        return <Zap className="h-4 w-4 text-emerald-500" />;
+        return <Zap className="h-4 w-4 text-success" />;
       case "system":
         return <ShieldCheck className="h-4 w-4 text-blue-500" />;
       default:

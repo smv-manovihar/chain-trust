@@ -362,7 +362,7 @@ export default function PrescriptionExplorerPage() {
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                className="h-10 w-10 rounded-xl hover:bg-red-50 text-red-500 transition-all active:scale-95"
+                                className="h-10 w-10 rounded-xl hover:bg-destructive/10 text-destructive transition-all active:scale-95"
                                 onClick={() => handleDelete(p._id, p.label)}
                               >
                                 <Trash2 className="h-4 w-4" />
@@ -452,7 +452,7 @@ export default function PrescriptionExplorerPage() {
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
-              className="bg-red-500 hover:bg-red-600 rounded-full font-black h-12 transition-all active:scale-95 shadow-lg shadow-red-500/20"
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 rounded-full font-black h-12 transition-all active:scale-95 shadow-lg shadow-destructive/20"
               onClick={onConfirmDelete}
             >
               Confirm Delete

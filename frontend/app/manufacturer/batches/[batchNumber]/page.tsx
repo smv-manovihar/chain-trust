@@ -861,14 +861,14 @@ export default function BatchDetailPage() {
                   className={cn(
                     "p-6 sm:p-8 rounded-[2rem] sm:rounded-[2.5rem] shadow-2xl shadow-primary/5 transition-all border-2",
                     batch.isRecalled
-                      ? "bg-green-500/[0.03] border-green-500/20"
+                      ? "bg-success/[0.03] border-success/20"
                       : "bg-destructive/[0.03] border-destructive/20",
                   )}
                 >
                   <h4
                     className={cn(
                       "font-bold text-[10px] sm:text-xs mb-3 flex items-center gap-2",
-                      batch.isRecalled ? "text-green-600" : "text-destructive",
+                      batch.isRecalled ? "text-success" : "text-destructive",
                     )}
                   >
                     {batch.isRecalled ? (
@@ -890,7 +890,7 @@ export default function BatchDetailPage() {
                         className={cn(
                           "w-full rounded-full h-12 sm:h-14 text-[10px] sm:text-[11px] font-bold transition-all border-2 active:scale-[0.98]",
                           batch.isRecalled
-                            ? "border-green-500/30 text-green-600 bg-white hover:bg-green-50 shadow-sm"
+                            ? "border-success/30 text-success bg-white hover:bg-success/10 shadow-sm"
                             : "shadow-xl shadow-destructive/20",
                         )}
                         onClick={() =>

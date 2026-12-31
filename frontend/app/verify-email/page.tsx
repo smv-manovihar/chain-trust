@@ -238,7 +238,7 @@ function VerifyEmailContent() {
               <motion.div 
                 initial={{ opacity: 0, scale: 0.9 }}
                 animate={{ opacity: 1, scale: 1 }}
-                className="w-full p-4 bg-green-500/10 border border-green-500/20 rounded-xl flex items-center gap-3 text-green-600"
+                className="w-full p-4 bg-success/10 border border-success/20 rounded-xl flex items-center gap-3 text-success"
               >
                 <CheckCircle2 className="w-5 h-5" />
                 <span className="text-sm font-medium">Link verification successful</span>

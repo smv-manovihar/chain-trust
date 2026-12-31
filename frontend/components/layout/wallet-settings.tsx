@@ -68,7 +68,7 @@ export function WalletSettings() {
             className={cn(
               "px-3 py-1 sm:px-4 sm:py-1.5 rounded-full text-[9px] sm:text-[10px] border-2 self-start sm:self-auto",
               status === "connected"
-                ? "bg-green-500/10 text-green-600 border-green-500/20"
+                ? "bg-success/10 text-success border-success/20"
                 : "bg-orange-500/10 text-orange-600 border-orange-500/20",
             )}
           >

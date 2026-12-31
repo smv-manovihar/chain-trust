@@ -556,8 +556,8 @@ export default function AnalyticsPage() {
                       : stats.totalScans}
                   </p>
                 </div>
-                <div className="p-2.5 bg-emerald-500/10 rounded-xl">
-                  <ShieldCheck className="h-5 w-5 text-emerald-500" aria-hidden="true" />
+                <div className="p-2.5 bg-success/10 rounded-xl">
+                  <ShieldCheck className="h-5 w-5 text-success" aria-hidden="true" />
                 </div>
               </div>
 

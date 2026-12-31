@@ -26,10 +26,10 @@ const colorMap = {
     icon: "text-primary"
   },
   green: {
-    bg: "bg-green-500/5",
-    text: "text-green-600",
-    border: "border-green-500/10",
-    icon: "text-green-500"
+    bg: "bg-success/5",
+    text: "text-success",
+    border: "border-success/10",
+    icon: "text-success"
   },
   destructive: {
     bg: "bg-destructive/5",

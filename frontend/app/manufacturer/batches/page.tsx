@@ -360,7 +360,7 @@ export default function BatchesPage() {
                         ) : (
                           <Badge
                             variant="outline"
-                            className="font-normal text-xs px-2 py-0 border-emerald-500/20 bg-emerald-500/10 text-emerald-600"
+                            className="font-normal text-xs px-2 py-0 border-success/20 bg-success/10 text-success"
                           >
                             Active
                           </Badge>
@@ -455,7 +455,7 @@ export default function BatchesPage() {
                       ) : (
                         <Badge
                           variant="outline"
-                          className="font-normal text-xs px-2 py-0.5 border-emerald-500/20 bg-emerald-500/10 text-emerald-600 whitespace-nowrap"
+                          className="font-normal text-xs px-2 py-0.5 border-success/20 bg-success/10 text-success whitespace-nowrap"
                         >
                           Active
                         </Badge>

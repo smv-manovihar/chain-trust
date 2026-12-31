@@ -555,7 +555,7 @@ export default function NewProductWizard() {
                         />
                         <button
                           onClick={() => removeImage(idx)}
-                          className="absolute top-2 right-2 bg-black/60 p-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity text-white hover:bg-destructive"
+                          className="absolute top-2 right-2 bg-black/60 p-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity text-white hover:bg-destructive hover:text-destructive-foreground"
                           aria-label="Remove image"
                         >
                           <X className="h-4 w-4" aria-hidden="true" />

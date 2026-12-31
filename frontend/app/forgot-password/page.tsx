@@ -84,8 +84,8 @@ export default function ForgotPasswordPage() {
       {sent ? (
         /* ── Success state ── */
         <div className="flex flex-col items-center gap-4 py-4 animate-in fade-in zoom-in-95">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-green-500/10 ring-1 ring-green-500/20">
-            <CheckCircle2 className="h-7 w-7 text-green-500" />
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success/10 ring-1 ring-green-500/20">
+            <CheckCircle2 className="h-7 w-7 text-success" />
           </div>
           <div className="text-center space-y-1">
             <p className="font-medium text-foreground">Reset code sent</p>

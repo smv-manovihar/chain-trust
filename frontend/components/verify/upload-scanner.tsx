@@ -124,7 +124,7 @@ export function UploadScanner({
             : error
               ? "bg-destructive/5 border-destructive/40"
               : preview
-                ? "bg-green-500/5 border-green-500/50"
+                ? "bg-success/5 border-success/50"
                 : "bg-card/50 border-primary/20",
         )}
       >
@@ -153,8 +153,8 @@ export function UploadScanner({
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="h-12 w-12 text-green-500" aria-hidden="true" />
-                  <p className="text-sm tracking-wide text-green-600">
+                  <CheckCircle2 className="h-12 w-12 text-success" aria-hidden="true" />
+                  <p className="text-sm tracking-wide text-success">
                     Scan Complete!
                   </p>
                 </>

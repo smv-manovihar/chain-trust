@@ -950,7 +950,7 @@ function ScanAnalysisContent() {
             <Card className="p-4 sm:p-6 rounded-2xl bg-card border space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-500">
+                  <div className="p-2 rounded-lg bg-success/10 text-success">
                     <Activity className="h-4 w-4" />
                   </div>
                   <div>

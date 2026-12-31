@@ -427,7 +427,7 @@ export default function MyMedicinesPage() {
                           className={cn(
                             "h-[2.5rem] sm:h-11 flex-1 rounded-xl text-[11px] sm:text-xs font-black transition-all shadow-sm",
                             isDoseDoneToday
-                              ? "bg-green-500/10 text-green-700 border-green-300/50 cursor-not-allowed"
+                              ? "bg-success/10 text-success border-success/30 cursor-not-allowed"
                               : isRecentlyTaken
                                 ? "bg-muted text-muted-foreground border-border/50"
                                 : "bg-primary/5 hover:bg-primary hover:text-primary-foreground border-primary/20 text-primary",
@@ -635,7 +635,7 @@ export default function MyMedicinesPage() {
                                     className={cn(
                                       "h-10 w-10 rounded-xl transition-all active:scale-95",
                                       isDoseDoneToday
-                                        ? "text-green-600/50 cursor-not-allowed"
+                                        ? "text-success/50 cursor-not-allowed"
                                         : isRecentlyTaken
                                           ? "text-muted-foreground/30"
                                           : "hover:bg-primary/10 text-primary",
@@ -659,7 +659,7 @@ export default function MyMedicinesPage() {
                                   <Button
                                     variant="ghost"
                                     size="icon"
-                                    className="h-10 w-10 rounded-xl hover:bg-red-50 text-red-500/70 hover:text-red-500 transition-all active:scale-95"
+                                    className="h-10 w-10 rounded-xl hover:bg-destructive/10 text-destructive transition-all active:scale-95"
                                     onClick={(e) => {
                                       e.preventDefault();
                                       e.stopPropagation();
@@ -818,7 +818,7 @@ export default function MyMedicinesPage() {
                                   className={cn(
                                     "h-8 px-3 rounded-lg text-[10px] font-black transition-all",
                                     isDoseDoneToday
-                                      ? "bg-green-500/10 text-green-700 border-green-300/50 cursor-not-allowed"
+                                      ? "bg-success/10 text-success border-success/30 cursor-not-allowed"
                                       : isRecentlyTaken
                                         ? "bg-muted text-muted-foreground border-border/50"
                                         : "bg-primary/5 hover:bg-primary hover:text-primary-foreground border-primary/20 text-primary",

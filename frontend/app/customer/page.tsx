@@ -272,7 +272,7 @@ export default function CustomerDashboard() {
                 desc: "Scan a blockchain QR code",
                 icon: QrCode,
                 href: "/verify",
-                color: "text-emerald-600 bg-emerald-500/10",
+                color: "text-success bg-success/10",
               },
               {
                 title: "Security Vault",
@@ -326,7 +326,7 @@ export default function CustomerDashboard() {
                       className={cn(
                         "h-10 w-10 shrink-0 rounded-full flex items-center justify-center",
                         alert.type === "batch_recall"
-                          ? "bg-red-500/10 text-red-600"
+                          ? "bg-destructive/10 text-destructive"
                           : alert.type === "medicine_expiry"
                             ? "bg-amber-500/10 text-amber-600"
                             : "bg-primary/10 text-primary",
@@ -365,8 +365,8 @@ export default function CustomerDashboard() {
                 ))
               ) : (
                 <div className="flex flex-col items-center justify-center text-center opacity-60 h-full py-12">
-                  <div className="h-12 w-12 rounded-full bg-emerald-500/10 flex items-center justify-center mb-3">
-                    <ShieldCheck className="h-6 w-6 text-emerald-600" />
+                  <div className="h-12 w-12 rounded-full bg-success/10 flex items-center justify-center mb-3">
+                    <ShieldCheck className="h-6 w-6 text-success" />
                   </div>
                   <p className="text-sm font-medium">No alerts at this time</p>
                   <p className="text-xs text-muted-foreground mt-1">

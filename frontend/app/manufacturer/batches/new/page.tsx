@@ -449,7 +449,7 @@ export default function CreateBatchWizard() {
     return (
       <div className="max-w-md mx-auto mt-20 text-center space-y-6">
         <Card className="p-8 space-y-6 flex flex-col items-center">
-          <div className="w-20 h-20 bg-green-500/10 rounded-full flex items-center justify-center text-green-500">
+          <div className="w-20 h-20 bg-success/10 rounded-full flex items-center justify-center text-success">
             <Check className="h-10 w-10" aria-hidden="true" />
           </div>
           <div>

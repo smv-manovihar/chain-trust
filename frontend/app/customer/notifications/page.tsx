@@ -123,7 +123,7 @@ function NotificationsContent() {
       case "batch_recall":
         return <AlertTriangle className="h-5 w-5 text-orange-500" />;
       case "dose_reminder":
-        return <Pill className="h-5 w-5 text-emerald-500" />;
+        return <Pill className="h-5 w-5 text-success" />;
       case "system":
         return <ShieldCheck className="h-5 w-5 text-blue-500" />;
       default:

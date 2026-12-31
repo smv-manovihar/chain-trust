@@ -75,7 +75,7 @@ export const CopyButton = forwardRef<HTMLButtonElement, CopyButtonProps>(
         }}
       >
         {hasCopied ? (
-          <Check className={cn("h-4 w-4 text-emerald-500", iconClassName)} />
+          <Check className={cn("h-4 w-4 text-success", iconClassName)} />
         ) : (
           <Copy
             className={cn("h-4 w-4 text-muted-foreground", iconClassName)}

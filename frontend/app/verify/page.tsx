@@ -177,7 +177,7 @@ function InteractiveResultCard({
             ? "border-destructive/30 shadow-destructive/10"
             : scanStats.isSuspicious
               ? "border-amber-500/30 shadow-amber-900/10"
-              : "border-green-500/30 shadow-green-900/10",
+              : "border-success/30 shadow-green-900/10",
         )}
       >
         <div
@@ -234,7 +234,7 @@ function InteractiveResultCard({
                     ? "bg-destructive/10 text-destructive border-destructive/30"
                     : scanStats.isSuspicious
                       ? "bg-amber-500/10 text-amber-600 border-amber-500/30"
-                      : "bg-green-500/10 text-green-600 border-green-500/30",
+                      : "bg-success/10 text-success border-success/30",
                 )}
               >
                 {isRecalled
@@ -903,7 +903,7 @@ function VerifyContent() {
                         ? "bg-amber-500/5 border-amber-500/30"
                         : isBlocked
                           ? "bg-destructive/5 border-destructive/30"
-                          : "bg-green-500/5 border-green-500/30",
+                          : "bg-success/5 border-success/30",
                     )}
                   >
                     <div
@@ -913,7 +913,7 @@ function VerifyContent() {
                           ? "bg-destructive/20"
                           : scanStats.isSuspicious
                             ? "bg-amber-500/20"
-                            : "bg-green-500/20",
+                            : "bg-success/20",
                       )}
                     >
                       {isBlocked ? (
@@ -928,7 +928,7 @@ function VerifyContent() {
                         />
                       ) : (
                         <ShieldCheck
-                          className="h-8 w-8 sm:h-10 sm:w-10 text-green-600"
+                          className="h-8 w-8 sm:h-10 sm:w-10 text-success"
                           aria-hidden="true"
                         />
                       )}
@@ -942,7 +942,7 @@ function VerifyContent() {
                               ? "text-destructive border-destructive/30 bg-destructive/10"
                               : scanStats.isSuspicious
                                 ? "text-amber-600 border-amber-500/30 bg-amber-500/10"
-                                : "text-green-600 border-green-500/30 bg-green-500/10",
+                                : "text-success border-success/30 bg-success/10",
                           )}
                         >
                           {verificationStatus.isRecalled

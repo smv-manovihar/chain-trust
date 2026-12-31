@@ -96,7 +96,7 @@ export function LinkedMedications({
                   {!med.isUserAdded && (
                     <Badge
                       variant="outline"
-                      className="h-3 px-1 text-[7px] uppercase tracking-tight border-emerald-500/20 text-emerald-600 bg-emerald-500/5"
+                      className="h-3 px-1 text-[7px] uppercase tracking-tight border-success/20 text-success bg-success/5"
                     >
                       Verified
                     </Badge>

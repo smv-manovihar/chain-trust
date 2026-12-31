@@ -210,7 +210,7 @@ export default function ManufacturerDashboard() {
                 desc: "Investigate suspicious scan activity",
                 icon: Activity,
                 href: "/manufacturer/analytics/scans",
-                color: "bg-emerald-500/10 text-emerald-600",
+                color: "bg-success/10 text-success",
               },
             ].map((action, i) => (
               <div key={i} className="flex flex-col h-full">

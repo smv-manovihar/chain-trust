@@ -975,10 +975,10 @@ export default function ProductDetailsPage() {
                             icon: Globe,
                             styles: {
                               active:
-                                "bg-emerald-500/[0.03] border-emerald-500/40 shadow-sm shadow-emerald-500/10",
-                              icon: "bg-emerald-500/10 border-emerald-500/30 text-emerald-600",
-                              label: "text-emerald-700",
-                              checked: "text-emerald-500",
+                                "bg-success/[0.03] border-success/40 shadow-sm shadow-emerald-500/10",
+                              icon: "bg-success/10 border-success/30 text-success",
+                              label: "text-success",
+                              checked: "text-success",
                             },
                           },
                           {
