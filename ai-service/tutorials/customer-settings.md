@@ -10,10 +10,10 @@ The Settings nexus allows customers to govern their personal data, strict securi
 
 - **Horizontal Tabs Configuration:**
   - **General:** A dense form containing fields like Full Name, Phone Number, City, Address, Postal Code, Country. Note that the Email field is uniquely disabled (locked to auth providers).
-  - **Security:** Renders the `GoogleConnection` and `PasswordSettings` components. Contains a placeholder block teasing upcoming biometric Privacy Controls.
+  - **Security:** Renders the `GoogleConnection` and `PasswordSettings` components. Contains a placeholder block teasing upcoming biometric Privacy Controls. Changing the password signs out all other devices.
   - **Notifications (Hub):** A finely detailed matrix (table on desktop, vertical cards on mobile). Allows enabling/disabling `In-App` and `Email` notifications for specific events: `Safety Recalls`, `Expiry Alerts`, `Dose Reminders`, `Low Stock`, and `System Updates`. 
     - **Lead Time Input:** Crucially, the `Dose Reminders` row features a numerical input allowing users to configure exactly how many minutes *before* a dose they wish to be alerted.
-  - **Advanced:** Reveals the `DangerZoneSettings` (e.g. Account deletion vectors).
+  - **Advanced:** Reveals the `DangerZoneSettings`: "Sign out of all devices", which ends every session including this one, and account deletion, which also removes medicines, prescriptions and uploaded files.
 
 ---
 

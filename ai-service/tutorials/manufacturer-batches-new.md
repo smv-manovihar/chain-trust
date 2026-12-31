@@ -22,6 +22,7 @@ The interface is an animated, linear wizard. A progress bar at the top tracks mo
   - If the user has not connected a wallet (like MetaMask), the entire form is hidden behind a "Wallet Connection Required" overlay with a heavy "Connect Wallet" button.
 - **Success Screen:** 
   - Shows a green checkmark indicating the batch was registered, and provides immediate links to "Print Evidence Sheet" (download QR labels).
+  - If a notice says the batch stays pending until the server confirms it, the blockchain registration already succeeded. The status updates on its own, usually within an hour or two. The user must not enroll the batch again.
 
 ---
 

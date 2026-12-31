@@ -1,6 +1,6 @@
 # ChainTrust — Feature List
 
-> **Source of truth for all implemented features as of May 2026.**
+> **Source of truth for all implemented features as of December 2026.**
 > Every feature listed here has been verified against the live codebase (frontend routes, backend controllers, and AI service tools). Legacy/unimplemented stubs have been excluded.
 
 ---
@@ -37,50 +37,55 @@
 - Users register with name, email, and password.
 - Passwords are hashed server-side (bcrypt).
 - On registration, an email verification OTP is dispatched automatically.
-- Accounts are held unverified until email confirmation is complete.
+- Until the address is verified, the account can read but not change data. The backend answers 403 `EMAIL_NOT_VERIFIED`.
+- A manufacturer's company holds its mail domain only once the admin has verified an address there. Public mail domains are never held.
 
 ### 1.2 Email Verification
 - **Two verification pathways:**
   - **OTP:** `POST /api/auth/verify-email/otp` — User enters a 6-digit code sent to their inbox. Rate-limited via `emailOpsLimiter`.
   - **Magic Link:** `GET /api/auth/verify-email/:token` — Single-click verification from inbox link.
 - `POST /api/auth/resend-verification` resends the OTP/link (rate-limited).
-- `GET /api/auth/verification-status/:email` allows the frontend to poll the verification state without auth.
+- These endpoints answer the same way for registered and unknown addresses.
 
 ### 1.3 Local Login
-- **Route:** `POST /api/auth/login` — Rate-limited via `loginLimiter`.
+- **Route:** `POST /api/auth/login` — Rate-limited per IP (`loginLimiter`) and per account (`loginAccountLimiter`).
+- An unknown address, a wrong password and a Google-only account get the same answer.
 - Returns a short-lived JWT access token and a long-lived refresh token (stored as an `HttpOnly` cookie device session).
 - On success, the backend records a new device session entry for the user.
 
-### 1.4 Google OAuth (Hybrid Flow)
+### 1.4 Google OAuth
 - **Browser redirect flow:** `GET /api/auth/google` → `GET /api/auth/google/callback`
-- **Token-based flow (for mobile/SPA):** `POST /api/auth/google-login` — accepts a Google ID token and exchanges it for a ChainTrust JWT session.
-- If a Google account matches an existing local account by email, it is automatically linked.
-- New Google users are **always assigned `role: 'customer'`** — hardcoded in both the `googleCallback` and `googleLoginWithToken` handlers. There is no intermediate role-selection step for OAuth users. They are immediately redirected to `/customer`.
+- The flow is protected by a random `state` in a cookie and requires a verified Google address.
+- If a Google account matches an existing account by email, it is linked. A verified account keeps its password. An account whose address was never verified loses its password and sessions first.
+- New Google users are **always assigned `role: 'customer'`** in `googleCallback`. There is no intermediate role-selection step for OAuth users. They are immediately redirected to `/customer`.
 
 ### 1.5 Token Refresh & Session Management
-- `POST /api/auth/refresh` — Issues a new access token using the refresh token cookie. No user interaction required.
+- `POST /api/auth/refresh` — Issues a new access token and replaces the refresh token. The previous refresh token works for 60 more seconds, so parallel requests from several tabs do not sign the user out.
 - `GET /api/auth/verify` / `GET /api/auth/me` — Returns the authenticated user's profile and role.
 
 ### 1.6 Device & Session Management
 - `GET /api/auth/devices` — Lists all active device sessions for the authenticated user (device name, last active timestamp, IP).
 - `DELETE /api/auth/devices/:deviceId` — Revokes a single device session (remote logout).
-- `DELETE /api/auth/devices` — Revokes all device sessions (global logout).
-- `POST /api/auth/logout` — Destroys the current device session and clears the refresh token cookie.
+- `DELETE /api/auth/devices` — Revokes all device sessions ("Sign out of all devices" in Settings).
+- Revoked sessions stop working immediately, in the AI service too.
+- `POST /api/auth/logout` — Ends the current session and clears the cookies, even if the access token has expired.
 
 ### 1.7 Password Management
-- `POST /api/auth/forgot-password` — Sends a reset link to the user's email (rate-limited).
-- `POST /api/auth/reset-password` — Validates the reset token and sets a new password.
+- `POST /api/auth/forgot-password` — Sends a 6-digit reset code to the user's email (rate-limited).
+- `POST /api/auth/reset-password` — Validates the code, sets a new password and ends all sessions.
+- `POST /api/users/change-password` — Needs at least 8 characters and signs out all other devices.
+- `/auth/force-change-password` — Where invited employees choose their own password after the first login.
 - Settings page (`/customer/settings` and `/manufacturer/settings`) exposes an in-app **Change Password** form (component: `PasswordSettings`) for already-authenticated users.
 
 ### 1.8 Email Address Change
-- `POST /api/auth/change-email` — Initiates an email change. Sends a verification email to the new address. Protected route.
+- `POST /api/auth/change-email` — Corrects the address of an account that is not verified yet and sends a new code. Protected route.
 
 ### 1.9 Account Deletion
-- `DELETE /api/auth/me` — Permanently deletes the authenticated user's account. Surfaced in the **Advanced** tab of Settings via `DangerZoneSettings` component.
+- `DELETE /api/auth/me` — Permanently deletes the user's account with medicines, prescriptions, doses, notifications and uploaded files. A company admin deletes the whole company. Surfaced in the **Advanced** tab of Settings via `DangerZoneSettings` component.
 
 ### 1.10 Role-Based Access Control (RBAC)
 - Enforced server-side via `authenticateJWT` and `checkRole` middleware.
-- Roles: `customer`, `manufacturer`. (The `employee` role schema exists in the data model but employee invite/management flows are not operational in the current UI.)
+- Roles: `customer`, `manufacturer`, `employee`. A role cannot be changed through the API. Employees are created with `POST /api/company/invite`; there is no invite form in the UI yet.
 - Manufacturer routes accept `['manufacturer', 'employee']` — so the role check infrastructure is in place.
 
 ---
@@ -96,36 +101,41 @@ The verification page is the core consumer-facing feature. It is publicly access
 
 ### 2.2 Client-Side Cryptographic Pre-Validation
 - Before any network call, the frontend extracts the `unitSalt` from the scanned QR payload.
+- The code must have the form `batchSalt:unitIndex` with an optional `:unitHash`.
 - A `SHA-256` hash is computed client-side using `@/lib/crypto-utils`.
-- This hash is compared against the expected derivation pattern (`batchSalt + "-" + unitIndex`) to catch corrupted or malformed QR codes before hitting the network.
+- This hash is compared against the expected derivation pattern (`batchSalt + "-" + unitIndex`) to catch corrupted or edited QR codes before hitting the network. It contains no secret, so it does not stop someone from deriving the codes of other units.
 
 ### 2.3 Blockchain Verification
 - **Entry point:** `frontend/api/web3-client.ts` — the sole blockchain interface in the frontend.
-- The derived `unitSalt` is submitted to the smart contract to check if it was registered.
-- Blockchain RPC responses are cached with a **300-second TTL** in the session to prevent redundant on-chain reads for the same QR code.
+- The `batchSalt` is looked up in the smart contract, and the unit number must be below the quantity stored there.
+- Only the contract's own `BatchNotFound` answer counts as "not registered". A timeout, a lost connection or a wrong network leads to a neutral result.
 - Verification **functions even if the MongoDB backend is unresponsive** — blockchain is always queried first.
 
 ### 2.4 Backend Scan Recording (`POST /api/batches/verify-scan`)
 - This endpoint is public (no auth required) but accepts an optional JWT for enriching scan metadata with user identity.
 - On each scan, the backend:
   1. Validates the `unitSalt` against the stored `batchSalt` and `unitIndex`.
-  2. Increments a per-unit scan counter in the `scans` collection.
-  3. Records the scanner's IP address, geolocation, and timestamp using a **two-tier strategy**:
-     - **Primary (synchronous):** `geoip-lite` performs a local, offline IP lookup immediately — this never blocks the scan response.
-     - **Secondary (background, fire-and-forget):** `getGeoLocation()` (`backend/utils/geo.util.ts`) calls `https://freeipapi.com/api/json/{ip}` (no API key required) for higher-precision city/region enrichment. The result is logged but does not affect the response.
+  2. Checks a batch that is not completed yet against the blockchain.
+  3. Records one scan per visitor and unit, with IP address, timestamp and an offline `geoip-lite` lookup. Coordinates and IP headers sent by the client are ignored.
   4. Calculates a **suspiciousness score** (`calculateSuspiciousness`) based on scan history (velocity, unique visitors, and IP frequency).
-  5. If flagged as suspicious, automatically dispatches a `suspicious_scan` notification to the manufacturer.
+  5. If flagged as suspicious, dispatches a `suspicious_scan` notification to the manufacturer, at most one per unit and day.
   6. Returns the full product metadata enriched from MongoDB.
+- A rejected code gets a 404 with a `code`: `BATCH_UNKNOWN`, `UNIT_OUT_OF_RANGE`, `HASH_MISMATCH`, `ENROLLMENT_INCOMPLETE` or `INVALID_CODE`.
 - Rate-limited via `verificationLimiter`.
 
 ### 2.5 Interactive Result Card (`InteractiveResultCard`)
-The result card provides three distinct visual states:
+The result has these visual states:
 
 | State | Trigger | Visual |
 |---|---|---|
 | **Authentic** | Blockchain confirmed, `isRecalled: false`, `isSuspicious: false` | Green checkmark, product name, expiry date, manufacturer info |
 | **Suspicious** | `isSuspicious: true` (Velocity, mass-scan, or impossible travel) | Orange/amber warning, reason for suspicion, counter-sign advice |
-| **Recalled** | `isRecalled: true` (set via backend + blockchain recall action) | Red alert, recall reason, "Do not use" advisory |
+| **Recalled** | `isRecalled: true` on the blockchain | Red alert, "Do not use" advisory |
+| **Expired** | The day after the expiry date has started | Red alert, "Do not use" advisory |
+| **Invalid** | Tampered code, batch not on the blockchain, unit number out of range, or enrollment not complete | Red alert with the reason |
+| **Not checked** | The blockchain could not be reached | Neutral card "Could Not Reach the Blockchain" with a "Try Again" button. No verdict |
+
+If the server has no record of the batch, is down or is busy, the blockchain record is shown with a notice, and the scan count shows "–".
 
 ### 2.6 Suspicious Scan Detection Logic
 The backend employs a multi-factor fraud detection engine (`backend/utils/suspicious.util.ts`) that analyzes the history of a specific unit index to identify potential clones:
@@ -135,7 +145,7 @@ The backend employs a multi-factor fraud detection engine (`backend/utils/suspic
 - **IP Flooding:** Flags units receiving 5+ scans within 1 hour or scans from 3+ distinct IPs simultaneously.
 
 ### 2.7 Add to My Medicines (Authenticated Users)
-- If the user is logged in and the scan is authentic, the result card shows an **Add to My Medicines** button.
+- The result shows a **Save to My Medicines** button, except for invalid and unchecked results and for manufacturer accounts.
 - Tapping it opens the cabinet add-item flow pre-populated with the scanned product's data (name, brand, batch number, expiry date, product ID).
 - For unauthenticated users, the card shows a login prompt instead.
 
@@ -245,7 +255,7 @@ Each reminder entry contains:
 - `daysOfWeek` (for `weekly` type)
 - `interval` (for interval types)
 
-The backend's notification dispatcher uses a **Look-ahead strategy**: at each scheduled check, it loads all upcoming doses for the next dispatch window and schedules Node.js `setTimeout` timers for the precise due time — eliminating early/late delivery from window-based cron rounding.
+The backend's notification dispatcher uses a **Look-ahead strategy**: at each scheduled check, it loads all upcoming doses for the next dispatch window and schedules Node.js `setTimeout` timers for the precise due time. A unique index makes sure each dose is reminded once.
 
 ### 4.5 Cabinet Category & Search
 - Client-side search filters items by name, brand, or composition.
@@ -261,7 +271,7 @@ The backend's notification dispatcher uses a **Look-ahead strategy**: at each sc
 
 ### 5.1 Upload Prescription
 - **Route:** `POST /api/cabinet/prescriptions/upload`
-- Accepts PDF or image files.
+- Accepts PDF or image files the user has uploaded to their own folder.
 - Stored in S3/MinIO. The backend records a `prescription` document with: `userId`, `label` (user-provided name), `fileUrl`, `content` (OCR-extracted text via Tesseract).
 - The OCR-extracted `content` field enables the AI agent to search prescriptions by drug name or instruction text.
 
@@ -271,7 +281,7 @@ The backend's notification dispatcher uses a **Look-ahead strategy**: at each sc
 
 ### 5.3 Delete Prescription
 - **Route:** `DELETE /api/cabinet/prescriptions/:id`
-- Soft-deletes the document and removes the associated file from S3/MinIO.
+- Deletes the document and removes the associated file from S3/MinIO.
 
 ### 5.4 Link Prescription to Cabinet Item
 - During "Add Item" or "Edit Item", a multiselect allows linking one or more prescription documents to a cabinet item.
@@ -431,7 +441,7 @@ A 3-step wizard requiring a connected Web3 wallet.
   1. A cryptographically random `batchSalt` is derived: `SHA-256(productId + batchNumber + timestamp + random bytes)`.
   2. `batchSalt` is written to the draft batch record.
   3. The batch data + salt is submitted to the smart contract via `registerBatchOnChain()` in `web3-client.ts`.
-  4. On transaction confirmation, the backend is updated with `status: 'completed'` and the `blockchainHash` (transaction hash).
+  4. On transaction confirmation, the frontend sends `status: 'completed'` and the `blockchainHash` (transaction hash). The backend accepts this only after it has read the same batch number and quantity from the blockchain. Otherwise the batch stays pending and is confirmed later by the 15-minute job or the first scan.
 - A progress bar with percentage is shown during blockchain submission.
 - On success, the user is offered a direct link to the batch detail page (for printing the QR sheet) or "Done" to return to the list.
 
@@ -469,11 +479,13 @@ Persisted per-product via `PUT /api/products/:id`. Options:
 
 ### 13.3 Download QR Labels PDF
 - **Route:** `GET /api/batches/:batchNumber/pdf` — server generates a PDF with all unit QR labels arranged in a grid per the saved `qrSettings`.
+- One file holds up to 5,000 labels. Larger batches download as several files (`?part=N`).
 - Downloaded as `batch-{batchNumber}-labels.pdf` via a programmatic anchor trigger.
 
 ### 13.4 Recall Action
 - **Recall button** → requires wallet connection → confirmation `AlertDialog` → calls `recallProductOnChain()` in `web3-client.ts` → on TX receipt, calls `POST /api/batches/:batchNumber/recall` with the transaction hash.
-- On success, backend sets `isRecalled: true` on the batch and fans out `batch_recall` notifications to all users who have that batch in their cabinet.
+- The backend reads the blockchain, sets `isRecalled: true` and sends `batch_recall` notifications to all users who saved a medicine of that batch.
+- If it cannot confirm the recall, it sends nothing, answers 409 or 503, and checks again every 15 minutes. Customers are notified once.
 
 ### 13.5 Restore (Un-Recall) Action
 - Symmetric to recall. Calls `restoreProductOnChain()` → `POST /api/batches/:batchNumber/restore`.
@@ -504,7 +516,7 @@ Four static KPI values:
 ### 14.4 Regional Scans (Geographic Distribution)
 - **Route:** `GET /api/analytics/geographic`
 - `BarChart` (Recharts) — horizontal bar chart of scan counts by city.
-- Populated via the two-tier geolocation strategy at scan recording time: `geoip-lite` (synchronous offline lookup) with background enrichment from FreeIPAPI.com.
+- Populated from the offline `geoip-lite` lookup at scan time.
 - Top 10 cities shown.
 
 ### 14.5 Batch Performance Table
@@ -538,9 +550,9 @@ Structurally identical to the consumer settings page, with the same four tabs (G
 
 ## 17. AI Agent (LangChain / FastAPI)
 
-The AI service (`/ai-service`) runs as a standalone FastAPI application (`main.py`). Auth is validated by reading the `accessToken` cookie (or `Authorization: Bearer` header as fallback) and decoding the JWT using the shared `JWT_SECRET`. Role is extracted directly from the token — no second lookup needed.
+The AI service (`/ai-service`) runs as a standalone FastAPI application (`main.py`). Auth is validated by reading the `accessToken` cookie (or `Authorization: Bearer` header as fallback) and decoding the JWT using the shared `JWT_SECRET`. Only access tokens are accepted. The service then checks the revocation list and that the user is active, and takes the role from the database.
 
-The agent is constructed in `ChatService` (`service.py`) as a LangChain ReAct agent. Tools are injected at `ChatService` instantiation based on the JWT role and **cannot be changed** for the lifetime of that service call.
+The agent is constructed in `ChatService` (`service.py`) as a LangChain ReAct agent. Tools are injected at `ChatService` instantiation based on the user's role and **cannot be changed** for the lifetime of that service call.
 
 ### 17.1 Session & Message API
 
@@ -558,7 +570,8 @@ The agent is constructed in `ChatService` (`service.py`) as a LangChain ReAct ag
 | `POST` | `/api/ai/{session_id}/retry/{message_id}` | Retries generation from a specific message: prunes from that point and re-runs `ChatService`. Returns HTTP 429 if generation is active. |
 | `POST` | `/api/ai/parse` | **Internal only** — authenticated via `X-Internal-Secret` header (not JWT). Triggers background OCR/text extraction for a prescription file. Called by the backend after a prescription upload. |
 
-- Sessions are user-scoped. Ownership is verified on every session/message endpoint.
+- Sessions are user-scoped. Ownership is verified on every session/message endpoint, for messages too.
+- `/api/ai/parse` reads only files in the owner's upload folder and is not reachable through nginx.
 - On startup, `chat_store.cleanup_incomplete_tasks()` marks any sessions left in `generating` state (from a previous crash/restart) as `error`.
 
 
@@ -573,6 +586,8 @@ The agent is constructed in `ChatService` (`service.py`) as a LangChain ReAct ag
 | `list_notifications` | Returns up to 50 recent notifications for the user (alerts, recalls, stock warnings, system). |
 
 ### 17.3 Customer-Only Tools
+
+Tools that change data refuse to run until the user's email address is verified.
 
 | Tool | Description |
 |---|---|
@@ -620,15 +635,15 @@ All blockchain interactions are handled exclusively through `frontend/api/web3-c
 
 | Function | Purpose |
 |---|---|
-| `registerBatchOnChain(batchData, walletAddress)` | Registers a new batch's `batchSalt` on the smart contract. Called during batch creation wizard Step 3. |
+| `registerBatchOnChain(batchData, walletAddress)` | Registers a new batch on the smart contract. Called during batch creation wizard Step 3. |
 | `recallProductOnChain(batchSalt, walletAddress)` | Records a recall event for the given `batchSalt` on the contract. |
 | `restoreProductOnChain(batchSalt, walletAddress)` | Records a restore (un-recall) event for the given `batchSalt` on the contract. |
-| `verifyOnChain(unitSalt)` | Checks if a unit salt was registered on the contract. Called during scan verification. Response cached for 300s. |
+| `verifyOnBlockchain(batchSalt)` | Reads the batch from the contract. Returns the record, "not found", or "unreachable". Times out after 30 seconds. |
 
 ### 18.2 Data Anchoring
 - `blockchainHash` (transaction hash) is stored on the `IBatch` document after each on-chain write.
-- `batchSalt` is the root secret used to derive all per-unit salts: `SHA-256(batchSalt + "-" + unitIndex)`.
-- The smart contract stores `batchSalt` hashes — it does not store individual unit salts. Unit validation is a client-side derivation check followed by a contract lookup.
+- `batchSalt` is the base of all per-unit hashes: `SHA-256(batchSalt + "-" + unitIndex)`. It is public: it is part of every QR code and stored on the blockchain.
+- The smart contract stores one record per batch — it does not store individual units. Unit validation is a client-side derivation check followed by a contract lookup.
 
 ---
 
@@ -636,7 +651,7 @@ All blockchain interactions are handled exclusively through `frontend/api/web3-c
 
 ### 19.1 Dispatch Channels
 - **In-App:** Stored in the `notifications` collection. Surfaced via the bell icon in `AppShell`. Max 50 per user (auto-pruned).
-- **Email:** Dispatched via SMTP service (`/backend/services/email.service.ts`). Formatted HTML templates.
+- **Email:** Dispatched via SMTP service (`/backend/utils/email.utils.ts`). Formatted HTML templates.
 
 ### 19.2 Dispatcher Architecture (Look-Ahead Strategy)
 - A background cron job runs periodically on the backend.
@@ -657,7 +672,10 @@ All blockchain interactions are handled exclusively through `frontend/api/web3-c
 
 | Limiter | Routes Applied | Configuration |
 |---|---|---|
-| `loginLimiter` | `POST /api/auth/login` | Strict per-IP rate limit to prevent brute force |
+| `loginLimiter` | `POST /api/auth/login` | 10 per 15 minutes and IP |
+| Account limiters | Login (30), code entry and password reset (10 each) | Per 15 minutes and account, across all IPs, with separate counters |
+| `registerLimiter` | `POST /api/auth/register` | 10 per hour and IP |
+| `changeEmailLimiter` | `POST /api/auth/change-email` | 5 per 10 minutes and IP |
 | `emailOpsLimiter` | OTP verify, resend, forgot password, reset password | Moderate per-IP limit for email-based flows |
 | `verificationLimiter` | `POST /api/batches/verify-scan` | Per-IP limit to prevent automated scraping of scan data |
 
@@ -668,4 +686,4 @@ All blockchain interactions are handled exclusively through `frontend/api/web3-c
 
 ---
 
-*Last verified: May 2026 — trace each feature to its source file before modifying this document.*
+*Last verified: December 2026 — trace each feature to its source file before modifying this document.*

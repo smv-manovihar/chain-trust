@@ -13,8 +13,9 @@ The Verify page is the primary point of entry for checking product authenticity 
 - **Interactive Result Card:** A 3D interactive, tilting card (on desktop) that visually communicates the result state. It includes:
   - **Authentic (Green):** Verified against the blockchain.
   - **Suspicious (Amber):** High scan volume detected (potential clone).
-  - **Invalid / Security Alert (Red):** Tampered code or product not found on blockchain.
+  - **Invalid / Security Alert (Red):** Tampered code, product not found on blockchain, unit number outside the batch, or a code the server rejects.
   - **Recalled (Red):** The batch has been flagged as unsafe (DO NOT USE).
+  - **Expired (Red):** The day after the expiry date has started (DO NOT USE).
 - **Product Details:** Shows the Product Name, Brand (if authenticated), Composition, Batch Number (masked for unauthenticated users), Expiry Date.
 - **Media Gallery:** An embedded, horizontally-scrolling gallery of the product's packaging images right inside the Interactive Result Card.
 - **Verification Statistics Cards:** 
@@ -53,7 +54,15 @@ The agent can generate deep-links to specific verification results:
 ## 🚨 Error & Empty States
 
 - **Tampered QR Code / Invalid:** Cryptographic integrity check fails locally before calling the blockchain. Displays a red "Security Warning".
-- **Product Not Found:** The product isn't registered on the blockchain network.
+- **Product Not Found:** The blockchain answered that the batch isn't registered.
+- **Unit Not In Batch:** The unit number is higher than the quantity registered on the blockchain.
+- **Verification Failed:** The server rejected the code, for example because the batch enrollment is not complete.
+- **Could Not Reach the Blockchain (Neutral):** The page could not ask the blockchain. This says nothing about whether the medicine is genuine. If the server knows the code, the page names the product, but only as a database record. "Try Again" repeats the check for the same code without a new scan. Never describe this result as fake or as authentic.
+- **Amber Notice Above The Result:** Part of the check is missing, and the notice says which part:
+  - The server could not be reached or received too many checks. The result comes from the blockchain only, and the scan is not counted.
+  - The manufacturer's record is no longer available. The blockchain record is shown, but the scan history of this unit could not be checked.
+  - The blockchain could not be reached, but the database knows the batch is recalled or expired.
+- **Scans Shows "–":** The scan count could not be checked.
 - **Login Prompt:** Presenting "Account required" alert when an anonymous user attempts to "Save to My Medicines".
 
 ---

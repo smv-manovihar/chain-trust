@@ -13,12 +13,12 @@ Use this guide to understand what the user sees and how to assist them functiona
 - **Header Window:** 
   - Displays the Product Name, the strict Batch Number, and Total Units produced.
   - **Blockchain Info (Tooltip):** Clicking the small Info icon reveals the low-level immutable ledger data (e.g., the SHA-256 Batch Salt root).
-  - **Download QR Labels:** A massive primary button that triggers a PDF download of the generated serialization labels for printing.
+  - **Download QR Labels:** A massive primary button that triggers a PDF download of the generated serialization labels for printing. Batches with more than 5,000 units download as several files, named "part 1 of N".
 - **Dual Tab Architecture:**
   1. **Info Tab (Analytics & Governance):**
      - **Scan Analytics Portal:** A prominent card linking to the deep-dive analytics suite for this specific batch.
      - **KPI Grid:** Two massive data cards — `TOTAL SCANS` and `SUSPICIOUS CLUSTERS`. If the suspicious clusters card turns red, it means certain units in this batch have been scanned over 5 times, indicating extremely probable counterfeiting.
-     - **Blockchain Governance:** Depending on the batch state, a dangerous "Recall Batch" or "Restore Batch" button exists here. Pressing it triggers a Web3 wallet transaction (MetaMask/WalletConnect) to update the smart contract.
+     - **Blockchain Governance:** Depending on the batch state, a dangerous "Recall Batch" or "Restore Batch" button exists here. Pressing it triggers a Web3 wallet transaction (MetaMask/WalletConnect) to update the smart contract. If a notice says the change is on the blockchain but the server could not confirm it, the user must not repeat the transaction. The server checks again within 15 minutes and then notifies customers.
   2. **Batch Units Tab (Serialization Grid):**
      - **Visual Settings:** A small Settings wheel opens a "Customize Labels" dialog, allowing users to physically drag a slider to change the QR size (in millimeters) and toggle subtext (Unit Index, Batch Number, Name).
      - **Unit Grid:** A paginated matrix of every single QR code in the batch. Units with excessive scans have red pulsing indicators directly over their barcodes.

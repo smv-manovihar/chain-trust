@@ -10,10 +10,10 @@ This is the account management nexus for the manufacturing entity, covering prof
 
 - **Main Navigation (Tabs):** A horizontal list of core tabs: General, Security, Notifications, Web3, Advanced.
 - **General Tab:** A profile form containing Corporate Name, Contact Phone, and Official Website. Primary Email is locked and uneditable.
-- **Security Tab:** Password manipulation and Google account linking.
+- **Security Tab:** Password manipulation and Google account linking. Changing the password signs out all other devices.
 - **Notifications Tab:** A matrix allowing users to explicitly toggle `In-App` and `Email` alerts for key events like `Security Alerts` (counterfeiting), `Scan Milestones`, and `System Compliance`.
 - **Web3 Tab:** The wallet configuration screen where users can see their connected Ethereum/Polygon wallet address.
-- **Advanced (Danger Zone):** Destructive actions, including triggering a complete corporate account deletion.
+- **Advanced (Danger Zone):** Destructive actions, including "Sign out of all devices", which ends every session including this one, and triggering a complete corporate account deletion.
 
 ---
 
