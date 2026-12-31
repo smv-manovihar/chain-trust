@@ -23,9 +23,9 @@ except Exception:
     pd = None
 
 try:
-    import PyPDF2
+    import pypdf
 except Exception:
-    PyPDF2 = None
+    pypdf = None
 
 try:
     import fitz  # PyMuPDF
@@ -297,10 +297,10 @@ def _extract_text_from_pdf(path: str):
                     break
         return "\n\n--- Page Break ---\n\n".join(texts).strip(), None
     except Exception as fitz_err:
-        if not PyPDF2:
-            return None, f"PyMuPDF failed ({fitz_err}) and PyPDF2 not installed"
+        if not pypdf:
+            return None, f"PyMuPDF failed ({fitz_err}) and pypdf not installed"
         try:
-            reader = PyPDF2.PdfReader(path)
+            reader = pypdf.PdfReader(path)
             for p in reader.pages:
                 texts.append(p.extract_text() or "")
             return "\n\n".join(texts).strip(), None

@@ -1,5 +1,5 @@
-ignoredBuiltDependencies:
-  - sharp
+allowBuilds:
+  sharp: false
 
 overrides:
   next@>=16.0.0-beta.0 <16.1.7: '>=16.1.7'

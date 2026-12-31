@@ -1,8 +1,10 @@
-ignoredBuiltDependencies:
-  - '@scarf/scarf'
+allowBuilds:
+  '@scarf/scarf': false
+  bcrypt: true
+  bufferutil: true
+  esbuild: true
+  utf-8-validate: true
 
-onlyBuiltDependencies:
-  - bcrypt
-  - bufferutil
-  - esbuild
-  - utf-8-validate
+overrides:
+  tmp@<0.2.6: ^0.2.6
+  ws@>=8.0.0 <8.23.0: ^8.23.0
