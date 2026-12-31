@@ -7,9 +7,12 @@ from sse import sse_manager
 from agent import get_chain_trust_agent
 from tools import Tools
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
-from config import get_settings
+from llm import explain_error, get_chat_models
 from store import chat_store as store
+
+
+# Room for the title itself and for models that think before they answer
+TITLE_TOKENS = 400
 
 
 class ChatService:
@@ -175,13 +178,15 @@ class ChatService:
 
                 if event_type == "on_chat_model_stream":
                     chunk = event["data"]["chunk"]
-                    if isinstance(chunk.content, str) and chunk.content:
-                        full_response += chunk.content
+                    # Some models send their text in blocks; .text reads both forms
+                    text = str(chunk.text)
+                    if text:
+                        full_response += text
                         await sse_manager.broadcast(
                             session_id,
                             "token",
                             {
-                                "content": chunk.content,
+                                "content": text,
                                 "message_id": assistant_message_id,
                             },
                             save_to_buffer=True,
@@ -332,14 +337,16 @@ class ChatService:
             )
 
         except Exception as e:
+            logger.error(f"Chat failed for session {session_id}: {e}")
+            message = explain_error(e)
             await sse_manager.broadcast(
                 session_id,
                 "error",
-                {"message": str(e), "message_id": assistant_message_id},
+                {"message": message, "message_id": assistant_message_id},
             )
             await self.chat_store.update_message(
                 assistant_message_id,
-                {"status": "error", "content": f"Error: {str(e)}"},
+                {"status": "error", "content": message},
             )
         finally:
             await sse_manager.broadcast(
@@ -362,20 +369,14 @@ class ChatService:
     async def _generate_session_title(
         self, first_message: str, context: dict = None
     ) -> str:
-        """Generates a concise (2-4 words) title using OpenRouter.
+        """Generates a concise (2-4 words) title with the configured AI provider.
 
         For non-/agent routes, fetches real view data via get_view_data to provide
         rich context (e.g. batch names, product info) for better titles.
         """
         try:
-            settings = get_settings()
-            llm = ChatOpenAI(
-                model="openrouter/free",
-                api_key=settings.OPENROUTER_API_KEY,
-                base_url="https://openrouter.ai/api/v1",
-                temperature=0.7,
-                max_tokens=50,
-            )
+            model, *fallbacks = get_chat_models(temperature=0.7, max_tokens=TITLE_TOKENS)
+            llm = model.with_fallbacks(fallbacks) if fallbacks else model
 
             # Build context string for the prompt
             context_str = ""
@@ -438,7 +439,7 @@ class ChatService:
                 truncated = first_message[:40]
                 return truncated + ("..." if len(first_message) > 40 else "")
 
-            raw_content = response.content or ""
+            raw_content = str(response.text)
             # Clean up common LLM prefixes
             title = raw_content.strip().strip('"').strip("'").strip(".")
 

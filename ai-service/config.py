@@ -3,7 +3,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "ChainTrust AI Service"
+    # Language models: at least one key is needed. Google is tried first.
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-flash-lite-latest"
     OPENROUTER_API_KEY: str = ""
+    OPENROUTER_MODEL: str = "openrouter/free"
     MONGO_URI: str = "mongodb://localhost:27017"
     MONGO_DB_NAME: str = "chaintrust_ai"
     JWT_SECRET: str = ""
@@ -29,7 +33,6 @@ class Settings(BaseSettings):
 REQUIRED_SECRETS = (
     "JWT_SECRET",
     "INTERNAL_API_KEY",
-    "OPENROUTER_API_KEY",
     "S3_ACCESS_KEY",
     "S3_SECRET_KEY",
 )
@@ -38,6 +41,8 @@ REQUIRED_SECRETS = (
 def load_settings(**overrides) -> Settings:
     loaded = Settings(**overrides)
     missing = [name for name in REQUIRED_SECRETS if not getattr(loaded, name).strip()]
+    if not (loaded.GEMINI_API_KEY.strip() or loaded.OPENROUTER_API_KEY.strip()):
+        missing.append("GEMINI_API_KEY or OPENROUTER_API_KEY")
     if missing:
         raise RuntimeError(
             f"Missing required environment variables: {', '.join(missing)}. "

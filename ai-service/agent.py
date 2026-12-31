@@ -1,16 +1,12 @@
-import os
 from typing import Any, Dict, List
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
-from langchain_openai import ChatOpenAI
 
-from config import get_settings
+from llm import get_chat_models
 from prompts import CUSTOMER_SYSTEM_PROMPT, MANUFACTURER_SYSTEM_PROMPT
-
-DEFAULT_OPENROUTER_MODEL = "openrouter/free"
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 class Agent:
@@ -19,15 +15,14 @@ class Agent:
         agent_name: str,
         system_prompt: str = "You are a helpful assistant.",
         agent_description: str = None,
-        model_name: str = None,
         temperature: float = 0.3,
         max_tokens: int = None,
-        request_timeout: int = None,
         tools: List[Any] = None,
         verbose: bool = False,
     ):
         """
-        Initializes the agent strictly using `create_agent` optimized exclusively for OpenRouter.
+        Initializes the agent with every configured AI provider. When one fails,
+        for example because its limit is used up, the next one answers.
         """
         self.agent_name = agent_name
         self.system_prompt = system_prompt
@@ -35,32 +30,13 @@ class Agent:
         self.verbose = verbose
         self.memory: List[BaseMessage] = []
 
-        settings = get_settings()
-
-        # Resolve OpenRouter API Key
-        api_key = (
-            settings.OPENROUTER_API_KEY
-            or os.getenv("OPENROUTER_API_KEY")
-            or settings.LLM_API_KEY
-            or os.getenv("LLM_API_KEY")
-        )
-
-        if not api_key:
-            raise ValueError("OpenRouter API Key is missing. Set OPENROUTER_API_KEY.")
-
-        self.llm = ChatOpenAI(
-            temperature=temperature,
-            model=model_name or DEFAULT_OPENROUTER_MODEL,
-            api_key=api_key,
-            base_url=OPENROUTER_BASE_URL,
-            max_tokens=max_tokens,
-            timeout=request_timeout,
-        )
+        model, *fallbacks = get_chat_models(temperature, max_tokens)
 
         # Initialize the single create_agent runnable
         self.runnable: Runnable = create_agent(
-            model=self.llm,
+            model=model,
             tools=tools or [],
+            middleware=[ModelFallbackMiddleware(*fallbacks)] if fallbacks else [],
             system_prompt=self.system_prompt,
             debug=self.verbose,
         )
@@ -141,9 +117,9 @@ class Agent:
             and isinstance(response["messages"], list)
         ):
             last_msg = response["messages"][-1]
-            return last_msg.content if hasattr(last_msg, "content") else str(last_msg)
-        elif hasattr(response, "content"):
-            return response.content
+            return last_msg.text if hasattr(last_msg, "text") else str(last_msg)
+        elif hasattr(response, "text"):
+            return response.text
         return str(response)
 
     def add_message(self, role: str, content: str):
@@ -174,7 +150,6 @@ class Agent:
 def get_chain_trust_agent(
     role: str = "customer",
     tools: List[Any] = None,
-    model_name: str = DEFAULT_OPENROUTER_MODEL,
 ):
     """
     Factory function to create and return a configured Agent instance based on user role.
@@ -187,6 +162,5 @@ def get_chain_trust_agent(
     return Agent(
         agent_name="ChainTrust_AI",
         system_prompt=prompt,
-        model_name=model_name,
         tools=tools or [],
     )

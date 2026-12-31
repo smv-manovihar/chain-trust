@@ -83,3 +83,11 @@ def test_startup_fails_and_names_missing_secrets(monkeypatch):
     with pytest.raises(RuntimeError) as error:
         load_settings(_env_file=None)
     assert all(name in str(error.value) for name in REQUIRED_SECRETS)
+
+
+@pytest.mark.parametrize("key", ["GEMINI_API_KEY", "OPENROUTER_API_KEY"])
+def test_one_ai_key_is_enough_but_none_is_not(monkeypatch, key):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY or OPENROUTER_API_KEY"):
+        load_settings(_env_file=None)
+    assert getattr(load_settings(_env_file=None, **{key: "a-key"}), key) == "a-key"

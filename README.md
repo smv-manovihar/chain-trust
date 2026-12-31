@@ -98,7 +98,7 @@ cp ai-service/.env.example ai-service/.env
 ```
 
 > [!NOTE] 
-> You need to add the `PRIVATE_KEY` (Step 3), `JWT_SECRET`, `INTERNAL_API_KEY`, the S3 keys, `OPENROUTER_API_KEY` for the AI service, and any external keys (Google, Email, etc.). `JWT_SECRET` and `INTERNAL_API_KEY` must be long random values and the same in `backend/.env` and `ai-service/.env`. Both services stop at startup and name the key if a required one is missing. The `CONTRACT_ADDRESS` and `RPC_URL` are handled by `deploy.js`.
+> You need to add the `PRIVATE_KEY` (Step 3), `JWT_SECRET`, `INTERNAL_API_KEY`, the S3 keys, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` for the AI service, and any external keys (Google, Email, etc.). `JWT_SECRET` and `INTERNAL_API_KEY` must be long random values and the same in `backend/.env` and `ai-service/.env`. Both services stop at startup and name the key if a required one is missing. The `CONTRACT_ADDRESS` and `RPC_URL` are handled by `deploy.js`.
 
 ### 3. Start Ganache (Local Blockchain)
 
@@ -257,7 +257,10 @@ The tests use fakes for the blockchain node, storage, email and Google, and neve
 | `MONGO_URI`          | MongoDB connection string (default: `mongodb://localhost:27017`) |
 | `JWT_SECRET`         | **Required.** Same value as in the backend               |
 | `INTERNAL_API_KEY`   | **Required.** Same value as in the backend               |
-| `OPENROUTER_API_KEY` | **Required.** API key for the language model             |
+| `GEMINI_API_KEY`     | Google AI Studio key. At least one of the two AI keys is **required**; Google is tried first |
+| `OPENROUTER_API_KEY` | OpenRouter key. Takes over when Google is not set, fails or reaches its limit |
+| `GEMINI_MODEL`       | Google model (default: `gemini-flash-lite-latest`)               |
+| `OPENROUTER_MODEL`   | OpenRouter model (default: `openrouter/free`)            |
 | `S3_ENDPOINT`        | S3/MinIO endpoint                                        |
 | `S3_ACCESS_KEY`      | **Required.** S3 access key                              |
 | `S3_SECRET_KEY`      | **Required.** S3 secret key                              |
