@@ -1,11 +1,12 @@
 import os
 import json
 from enum import Enum
+from functools import wraps
 from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 from langchain_core.tools import StructuredTool
 from tool_store import tool_store
-from utils.file_reader import fetch_and_parse
+from utils.file_reader import DocumentError, fetch_and_parse
 
 # --- Argument Schemas ---
 
@@ -79,7 +80,7 @@ class ListMyMedicinesArgs(BaseModel):
 
 class SearchMyMedicinesArgs(BaseModel):
     query: str = Field(
-        description="[Required] Regex pattern to search medicine name or brand"
+        description="[Required] Text to search for in medicine name or brand"
     )
     categories: Optional[List[str]] = Field(
         default=None, description="[Optional] Filter results by categories"
@@ -276,7 +277,7 @@ class ReadPrescriptionArgs(BaseModel):
 
 class SearchPrescriptionsArgs(BaseModel):
     query: str = Field(
-        description="[Required] Regex pattern to search across digitized content of all user prescriptions"
+        description="[Required] Text to search for in the digitized content of all user prescriptions"
     )
 
 
@@ -309,7 +310,7 @@ class ListBatchesArgs(BaseModel):
 
 class SearchBatchesArgs(BaseModel):
     query: str = Field(
-        description="[Required] Regex pattern for searching batch number or product name"
+        description="[Required] Text to search for in batch number or product name"
     )
 
 
@@ -330,7 +331,7 @@ class ListProductsArgs(BaseModel):
 
 class SearchProductsArgs(BaseModel):
     query: str = Field(
-        description="[Required] Regex pattern to find product by name or ID"
+        description="[Required] Text to find a product by name or ID"
     )
 
 
@@ -424,6 +425,21 @@ class PrescriptionRegistry:
 
     def get_by_id(self, doc_id: int) -> Optional[Dict[str, Any]]:
         return self.registry.get(doc_id)
+
+
+def changes_data(tool):
+    """Refuse a data-changing tool until the user's email is verified, as the backend does."""
+
+    @wraps(tool)
+    async def checked(self, *args, **kwargs):
+        if not await tool_store.is_email_verified(self.user_id):
+            return self._format_output(
+                "ERROR",
+                "The user must verify their email address first. FALLBACK: Send them to /verify-email.",
+            )
+        return await tool(self, *args, **kwargs)
+
+    return checked
 
 
 # --- Tools Class ---
@@ -841,7 +857,7 @@ class Tools:
                 v_label = "Yes" if i["blockchainVerified"] else "No"
                 done_label = "Yes" if i.get("isDoseDoneToday") else "-"
                 rows.append(
-                    f"| {i['id']} | {i['name']} | {i['brand']} | {i['status']} | {i['liveScanCount']} | {i.get('currentStreak', 0)}d | {done_label} | {v_label} |"
+                    f"| {i['id']} | {i['name']} | {i['brand']} | {i['status']} | {i.get('liveScanCount', 0)} | {i.get('currentStreak', 0)}d | {done_label} | {v_label} |"
                 )
             return self._format_output(
                 "SUCCESS",
@@ -854,11 +870,11 @@ class Tools:
     async def search_my_medicines(
         self, query: str, categories: List[str] = None
     ) -> str:
-        """Regex-based name search. **Use** for finding specific meds. **Do NOT use** for listing."""
+        """Text search by name. **Use** for finding specific meds. **Do NOT use** for listing."""
         items = await tool_store.search_cabinet_items(self.user_id, query, categories, self.user_timezone)
         if not items:
             return self._format_output(
-                "SUCCESS", f"No matches found for pattern '{query}'."
+                "SUCCESS", f"No matches found for '{query}'."
             )
 
         rows = ["| ID | Medicine | Brand | Status |", "| :--- | :--- | :--- | :--- |"]
@@ -885,6 +901,7 @@ class Tools:
             "SUCCESS", f"Found {total_items} matches.", "\n".join(rows)
         )
 
+    @changes_data
     async def add_medicine(self, **kwargs) -> str:
         """Adds new med to cabinet. **IMPORTANT:** Confirm final details with the user before calling this. **Use** for creation. **Do NOT use** for updates."""
         try:
@@ -929,6 +946,7 @@ class Tools:
                 f"Operation failed: {e}. Ask the user for any missing details if necessary.",
             )
 
+    @changes_data
     async def update_medicine(self, medicine_id: str, **kwargs) -> str:
         """Modifies existing med record. **IMPORTANT:** Confirm final details with the user before calling this. **Use** for dosage/unit/notes/doctor updates. **Do NOT use** for removal."""
         try:
@@ -972,6 +990,7 @@ class Tools:
                 f"Update failed: {e}. If the ID format was wrong, verify it first.",
             )
 
+    @changes_data
     async def remove_medicine(self, medicine_id: str) -> str:
         """Deletes med from cabinet. **IMPORTANT:** Confirm final details with the user before calling this. **Use** for permanent removal. **Do NOT use** to hide items."""
         try:
@@ -987,6 +1006,7 @@ class Tools:
         except Exception as e:
             return self._format_output("ERROR", f"Removal failed: {e}.")
 
+    @changes_data
     async def mark_dose_taken(self, medicine_id: str) -> str:
         """Decrements med quantity and logs a dose event. **IMPORTANT:** Confirm with the user before calling this. **Use** on dose confirmation. **Do NOT use** for inventory audits."""
         try:
@@ -1014,6 +1034,7 @@ class Tools:
         except Exception as e:
             return self._format_output("ERROR", f"Action failed: {e}.")
 
+    @changes_data
     async def undo_dose(self, medicine_id: str) -> str:
         """Reverts the last recorded dose for a medication. **IMPORTANT:** Confirm with the user before calling this. **Use** only when user explicitly asks to undo a recent dose log."""
         try:
@@ -1030,6 +1051,7 @@ class Tools:
         except Exception as e:
             return self._format_output("ERROR", f"Undo action failed: {e}.")
 
+    @changes_data
     async def add_reminder(
         self,
         medicine_id: str,
@@ -1070,6 +1092,7 @@ class Tools:
         except Exception as e:
             return self._format_output("ERROR", f"Failed to add reminder: {e}.")
 
+    @changes_data
     async def remove_reminder(self, medicine_id: str, reminder_index: int) -> str:
         """Removes a specific reminder from a medication by its position index. **IMPORTANT:** Confirm which reminder to remove with user first. Use get_view_data to see the reminder list with indices. **Do NOT use** without user confirmation."""
         try:
@@ -1141,11 +1164,17 @@ class Tools:
         if not content:
             # We fetch the full doc now using get_prescription for rich content
             full_doc = await tool_store.get_prescription(doc["real_id"], self.user_id, self.user_timezone)
-            content = full_doc.get("content") if full_doc else None
+            if full_doc and full_doc.get("status") != "failed":
+                content = full_doc.get("content")
 
         # Fallback: On-the-fly parsing from URL
         if not content:
-            content = await fetch_and_parse(doc["url"], doc["label"])
+            try:
+                content = await fetch_and_parse(doc["url"], doc["label"], self.user_id)
+            except DocumentError as e:
+                return self._format_output(
+                    "ERROR", f"Document [{doc_id}] could not be read: {e}"
+                )
 
         # Split by lines for line-level access
         lines = content.splitlines()
@@ -1323,8 +1352,10 @@ class Tools:
             return self._format_output("ERROR", f"Failed to list batches: {str(e)}")
 
     async def search_batches(self, query: str) -> str:
-        """Regex search across batches. **Use** for specific run lookup. **Do NOT use** for bulk list."""
-        batches = await tool_store.search_batches(self.user_id, query, self.user_timezone)
+        """Text search across batches. **Use** for specific run lookup. **Do NOT use** for bulk list."""
+        batches = await tool_store.search_batches(
+            self.user_id, query, user_timezone=self.user_timezone
+        )
         if not batches:
             return self._format_output(
                 "SUCCESS", f"No batches found matching '{query}'."
@@ -1380,8 +1411,10 @@ class Tools:
         )
 
     async def search_products(self, query: str) -> str:
-        """Regex search across catalog. **Use** for specific SKU lookup. **Do NOT use** for batch data."""
-        products = await tool_store.search_products(self.user_id, query, self.user_timezone)
+        """Text search across catalog. **Use** for specific SKU lookup. **Do NOT use** for batch data."""
+        products = await tool_store.search_products(
+            self.user_id, query, user_timezone=self.user_timezone
+        )
         if not products:
             return self._format_output(
                 "SUCCESS", f"No products found for search '{query}'."

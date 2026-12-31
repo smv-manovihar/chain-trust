@@ -1,12 +1,13 @@
+import hmac
 import json
 from contextlib import asynccontextmanager
 from typing import Optional
 
-import jwt
 import uvicorn
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from loguru import logger
 
 # No longer using HTTPBearer as primary auth
 from models import ChatRequest, EditChatRequest, RetryChatRequest, ParseDocumentRequest
@@ -16,6 +17,7 @@ from store import chat_store
 from service import ChatService
 from database import get_db
 from utils.file_reader import fetch_and_parse
+from auth import authenticate_access_token
 
 settings = get_settings()
 
@@ -42,23 +44,15 @@ async def get_current_user_payload(request: Request):
     if not token:
         raise HTTPException(status_code=401, detail="Access token missing")
 
-    try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
-        if payload.get("id") is None:
-            raise HTTPException(
-                status_code=401, detail="Invalid token: user_id missing"
-            )
-        return payload
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token expired")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+    return await authenticate_access_token(token, get_db())
 
 
 async def verify_internal_secret(request: Request):
     """Verifies internal secret for service-to-service calls."""
     secret = request.headers.get("X-Internal-Secret")
-    if not secret or secret != settings.INTERNAL_API_KEY:
+    if not secret or not hmac.compare_digest(
+        secret.encode(), settings.INTERNAL_API_KEY.encode()
+    ):
         raise HTTPException(
             status_code=403, detail="Forbidden: Invalid internal secret"
         )
@@ -280,7 +274,9 @@ async def edit_chat_message(
         )
 
     # Edit updates the user message, deletes orphans, and prepares the assistant reply state
-    assist_msg = await chat_store.edit_user_message(message_id, req.message)
+    assist_msg = await chat_store.edit_user_message(
+        session_id, message_id, req.message
+    )
 
     if not assist_msg:
         raise HTTPException(
@@ -310,7 +306,7 @@ async def delete_chat_message(
             status_code=429, detail="Wait for generation to finish before deleting."
         )
 
-    success = await chat_store.delete_message(message_id)
+    success = await chat_store.delete_message(session_id, message_id)
     if not success:
         raise HTTPException(
             status_code=404, detail="Message not found or failed to delete."
@@ -340,7 +336,7 @@ async def retry_chat_message(
             status_code=429, detail="Wait for generation to finish before retrying."
         )
 
-    assist_msg = await chat_store.retry_message(message_id)
+    assist_msg = await chat_store.retry_message(session_id, message_id)
 
     if not assist_msg:
         raise HTTPException(
@@ -356,8 +352,16 @@ async def retry_chat_message(
 
 async def run_document_extraction(req: ParseDocumentRequest):
     """Bridge to extract text and update the prescription in the background."""
+    # The stored record, not the request, says which file to read and who owns it.
+    record = await chat_store.get_prescription_record(req.prescription_id)
+    if not record:
+        logger.warning(f"Parse requested for unknown prescription {req.prescription_id}")
+        return
+
     try:
-        content = await fetch_and_parse(req.url, req.display_name)
+        content = await fetch_and_parse(
+            record.get("url", ""), req.display_name, str(record.get("userId"))
+        )
         await chat_store.update_prescription(
             prescription_id=req.prescription_id, content=content, status="completed"
         )

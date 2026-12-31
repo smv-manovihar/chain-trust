@@ -1,3 +1,4 @@
+import hashlib
 import re
 import httpx
 from urllib.parse import unquote
@@ -57,6 +58,44 @@ def is_occurrence_on_day(reminder: dict, target_date: datetime) -> bool:
         return month_diff % int(reminder.get("interval", 1)) == 0
 
     return False
+
+
+def is_unit_suspicious(recent_scans: List[dict], now: datetime) -> bool:
+    """
+    The scan-history rules of backend/utils/suspicious.util.ts, applied to a
+    unit's latest 20 scans, plus any flag the backend stored at scan time.
+    Keep the thresholds in step with that file.
+    """
+
+    def scanned_after(scan: dict, cutoff: datetime) -> bool:
+        created = scan.get("createdAt")
+        if not created:
+            return False
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        return created > cutoff
+
+    if any(s.get("isSuspicious") for s in recent_scans):
+        return True
+    if len({s.get("visitorId") for s in recent_scans}) > 3:
+        return True
+
+    day_ago = now - timedelta(hours=24)
+    cities = {s.get("city") for s in recent_scans if scanned_after(s, day_ago)}
+    if len(cities - {None, ""}) > 2:
+        return True
+
+    hour_ago = now - timedelta(hours=1)
+    return sum(scanned_after(s, hour_ago) for s in recent_scans) >= 5
+
+
+def is_expired(expiry_date: Optional[datetime], now: datetime) -> bool:
+    """Same rule as backend/utils/expiry.util.ts: usable through the expiry date."""
+    if not expiry_date:
+        return False
+    if expiry_date.tzinfo is None:
+        expiry_date = expiry_date.replace(tzinfo=timezone.utc)
+    return now >= expiry_date + timedelta(days=1)
 
 
 class ToolStore:
@@ -217,7 +256,12 @@ class ToolStore:
             await self.db["batches"]
             .aggregate(
                 [
-                    {"$match": {"productId": {"$in": product_skus}}},
+                    {
+                        "$match": {
+                            "productId": {"$in": product_skus},
+                            "createdBy": self._to_obj_id(user_id),
+                        }
+                    },
                     {"$group": {"_id": "$productId", "count": {"$sum": 1}}},
                 ]
             )
@@ -241,7 +285,7 @@ class ToolStore:
 
         if query:
             try:
-                regex = re.compile(query, re.IGNORECASE)
+                regex = re.compile(re.escape(query), re.IGNORECASE)
                 filter_query["$or"] = [
                     {"name": {"$regex": regex}},
                     {"productId": {"$regex": regex}},
@@ -269,7 +313,12 @@ class ToolStore:
             await self.db["batches"]
             .aggregate(
                 [
-                    {"$match": {"productId": {"$in": product_skus}}},
+                    {
+                        "$match": {
+                            "productId": {"$in": product_skus},
+                            "createdBy": self._to_obj_id(user_id),
+                        }
+                    },
                     {"$group": {"_id": "$productId", "count": {"$sum": 1}}},
                 ]
             )
@@ -340,7 +389,7 @@ class ToolStore:
 
         if query:
             try:
-                regex = re.compile(query, re.IGNORECASE)
+                regex = re.compile(re.escape(query), re.IGNORECASE)
                 filter_query["$or"] = [
                     {"batchNumber": {"$regex": regex}},
                     {"productName": {"$regex": regex}},
@@ -356,7 +405,8 @@ class ToolStore:
             )
             if cat_list:
                 products_cursor = self.db["products"].find(
-                    {"categories": {"$in": cat_list}}, {"productId": 1}
+                    {"createdBy": u_id, "categories": {"$in": cat_list}},
+                    {"productId": 1},
                 )
                 product_skus = [
                     p["productId"] for p in await products_cursor.to_list(length=100)
@@ -481,7 +531,7 @@ class ToolStore:
         presc_labels = {}
         if all_presc_ids:
             presc_cursor = self.db["prescriptions"].find(
-                {"_id": {"$in": all_presc_ids}}, {"label": 1}
+                {"_id": {"$in": all_presc_ids}, "userId": u_id}, {"label": 1}
             )
             presc_labels = {
                 str(p["_id"]): p["label"]
@@ -571,7 +621,7 @@ class ToolStore:
 
         if query:
             try:
-                regex = re.compile(query, re.IGNORECASE)
+                regex = re.compile(re.escape(query), re.IGNORECASE)
                 filter_query["$or"] = [
                     {"name": {"$regex": regex}},
                     {"brand": {"$regex": regex}},
@@ -590,7 +640,13 @@ class ToolStore:
                 else [c.strip() for c in categories.split(",") if c.strip()]
             )
             if cat_list:
-                filter_query["category"] = {"$in": cat_list}
+                # Cabinet items have no category of their own; use the linked batch's.
+                matching = self.db["batches"].find(
+                    {"categories": {"$in": cat_list}}, {"_id": 1}
+                )
+                filter_query["batchId"] = {
+                    "$in": [b["_id"] for b in await matching.to_list(length=None)]
+                }
 
         cursor = self.db["cabinet_items"].find(filter_query).limit(20)
         items = await cursor.to_list(length=20)
@@ -618,7 +674,7 @@ class ToolStore:
         presc_labels = {}
         if all_presc_ids:
             presc_cursor = self.db["prescriptions"].find(
-                {"_id": {"$in": all_presc_ids}}, {"label": 1}
+                {"_id": {"$in": all_presc_ids}, "userId": u_id}, {"label": 1}
             )
             presc_labels = {
                 str(p["_id"]): p["label"]
@@ -741,11 +797,7 @@ class ToolStore:
             "productId": product_id,
             "batchNumber": batch_number or "N/A",
             "expiryDate": parsed_expiry,
-            "prescriptionIds": [
-                self._to_obj_id(pid) for pid in prescription_ids if self._to_obj_id(pid)
-            ]
-            if prescription_ids
-            else [],
+            "prescriptionIds": await self._own_prescription_ids(prescription_ids, u_id),
             "isUserAdded": True,
             "dosage": dosage if dosage is not None else 1,
             "unit": unit or "pills",
@@ -762,6 +814,24 @@ class ToolStore:
 
         result = await self.db["cabinet_items"].insert_one(item)
         return bool(result.inserted_id)
+
+    async def _own_prescription_ids(self, prescription_ids, u_id) -> list:
+        """Keep only the user's own prescriptions: linked ones are shown in full."""
+        requested = [
+            oid for pid in prescription_ids or [] if (oid := self._to_obj_id(pid))
+        ]
+        if not requested:
+            return []
+        owned = self.db["prescriptions"].find(
+            {"_id": {"$in": requested}, "userId": u_id}, {"_id": 1}
+        )
+        return [p["_id"] for p in await owned.to_list(length=len(requested))]
+
+    async def is_email_verified(self, user_id: str) -> bool:
+        user = await self.db["users"].find_one(
+            {"_id": self._to_obj_id(user_id)}, {"isEmailVerified": 1}
+        )
+        return bool(user and user.get("isEmailVerified"))
 
     async def update_cabinet_item(
         self, item_id: str, user_id: str, updates: Dict[str, Any], user_timezone: str = "UTC"
@@ -788,6 +858,11 @@ class ToolStore:
         else:
             for field in ["productId", "salt", "isUserAdded"]:
                 updates.pop(field, None)
+
+        if "prescriptionIds" in updates:
+            updates["prescriptionIds"] = await self._own_prescription_ids(
+                updates["prescriptionIds"], self._to_obj_id(user_id)
+            )
 
         updates["updatedAt"] = datetime.now(timezone.utc)
         result = await self.db["cabinet_items"].update_one(
@@ -1104,7 +1179,8 @@ class ToolStore:
             .find(
                 {
                     "userId": self._to_obj_id(user_id),
-                    "content": {"$regex": query, "$options": "i"},
+                    "status": {"$ne": "failed"},
+                    "content": {"$regex": re.escape(query), "$options": "i"},
                 }
             )
             .limit(31)
@@ -1112,6 +1188,17 @@ class ToolStore:
 
         results = await cursor.to_list(length=31)
         return [self._serialize_doc(r, user_timezone=user_timezone, keep_id=True) for r in results]
+
+    async def _owned_batch_ids(
+        self, user_id: str, product_id: str = None, batch_number: str = None
+    ) -> list:
+        query = {"createdBy": self._to_obj_id(user_id)}
+        if product_id:
+            query["productId"] = product_id
+        if batch_number:
+            query["batchNumber"] = batch_number
+        batches = self.db["batches"].find(query, {"_id": 1})
+        return [b["_id"] for b in await batches.to_list(length=None)]
 
     async def get_scan_geography(
         self,
@@ -1149,10 +1236,10 @@ class ToolStore:
             match_query["createdAt"] = date_filter
 
         # Add entity filters
-        if product_id:
-            match_query["productId"] = product_id
-        if batch_number:
-            match_query["batchNumber"] = batch_number
+        if product_id or batch_number:
+            match_query["batch"] = {
+                "$in": await self._owned_batch_ids(user_id, product_id, batch_number)
+            }
 
         pipeline = [
             {"$match": match_query},
@@ -1211,10 +1298,10 @@ class ToolStore:
             match_query["createdAt"] = date_filter
 
         # Add entity filters
-        if product_id:
-            match_query["productId"] = product_id
-        if batch_number:
-            match_query["batchNumber"] = batch_number
+        if product_id or batch_number:
+            match_query["batch"] = {
+                "$in": await self._owned_batch_ids(user_id, product_id, batch_number)
+            }
 
         pipeline = [
             {"$match": match_query},
@@ -1275,6 +1362,14 @@ class ToolStore:
         # Safeguard: Detect 'wrong' IDs like null/undefined/batches early
         if any(wrong in route for wrong in ["/null", "/undefined"]):
             return f"The identifier in the route appears to be wrong (null/undefined). Please check the context or ask the user for a valid ID. Current route: {route}"
+
+        portal = route.split("/")[1]
+        allowed_roles = {
+            "customer": ("customer",),
+            "manufacturer": ("manufacturer", "employee"),
+        }.get(portal)
+        if allowed_roles and role not in allowed_roles:
+            return f"The {portal} pages are not available to this account."
 
         try:
             if route in ["/customer", "/customer/cabinet"]:
@@ -1512,21 +1607,10 @@ class ToolStore:
         if not batches:
             summary.append("- No batches enrolled yet.")
         else:
-            # Aggregate scan counts for all batches in this view
-            batch_numbers = [b["batchNumber"] for b in batches]
-            scan_pipeline = [
-                {"$match": {"batchNumber": {"$in": batch_numbers}}},
-                {"$group": {"_id": "$batchNumber", "count": {"$sum": 1}}},
-            ]
-            scan_counts_cursor = self.db.scans.aggregate(scan_pipeline)
-            counts_map = {
-                item["_id"]: item["count"] async for item in scan_counts_cursor
-            }
-
             summary.append("| Batch # | Product | Scans | Status |")
             summary.append("| :--- | :--- | :--- | :--- |")
             for b in batches:
-                total_scans = counts_map.get(b["batchNumber"], 0)
+                total_scans = b.get("totalScans", 0)
                 status = "Recalled" if b.get("isRecalled") else "Active"
                 summary.append(
                     f"| {b['batchNumber']} | {b['productName']} | {total_scans} | {status} |"
@@ -1553,29 +1637,55 @@ class ToolStore:
 
     async def get_verification_data(self, salt: str) -> str:
         """Fetch and return a digest of verification result for a specific salt."""
-        # Handle internal salt (batchSalt:unitIndex)
-        batch_salt = salt.split(":")[0] if ":" in salt else salt
-        unit_idx = salt.split(":")[1] if ":" in salt else "0"
+        # Handle internal salt (batchSalt:unitIndex:unitHash)
+        batch_salt, _, rest = salt.partition(":")
+        unit_idx, _, unit_hash = rest.partition(":")
+        unit_idx = unit_idx or "0"
 
         batch = await self.db.batches.find_one({"batchSalt": batch_salt})
-        if not batch:
+        # The checks of POST /api/batches/verify-scan
+        expected_hash = hashlib.sha256(f"{batch_salt}-{unit_idx}".encode()).hexdigest()
+        if (
+            not batch
+            or not unit_idx.isdigit()
+            or int(unit_idx) >= (batch.get("quantity") or 0)
+            or (unit_hash and unit_hash != expected_hash)
+        ):
             return (
                 f"Verification Failed: No record found for salt `{salt}` on ChainTrust."
             )
+        if batch.get("status") != "completed":
+            return (
+                "Verification Failed: This batch is not confirmed on the blockchain yet."
+            )
 
         # Real-time scan lookup (FIX-003)
-        scan_count = await self.db.scans.count_documents(
-            {
-                "batchNumber": batch["batchNumber"],
-                "unitIndex": int(unit_idx) if unit_idx.isdigit() else 0,
-            }
+        unit_query = {
+            "batch": batch["_id"],
+            "unitIndex": int(unit_idx),
+        }
+        scan_count = await self.db.scans.count_documents(unit_query)
+        recent_scans = (
+            await self.db.scans.find(unit_query)
+            .sort("createdAt", -1)
+            .limit(20)
+            .to_list(length=20)
         )
+        now = datetime.now(timezone.utc)
+        suspicious = is_unit_suspicious(recent_scans, now)
 
-        status = (
-            "RECALLED"
-            if batch.get("isRecalled")
-            else ("SUSPICIOUS" if scan_count > 5 else "AUTHENTIC")
-        )
+        if batch.get("isRecalled"):
+            status = "RECALLED"
+            verdict = "[DANGER] SAFETY RECALL • DO NOT USE"
+        elif is_expired(batch.get("expiryDate"), now):
+            status = "EXPIRED"
+            verdict = "[DANGER] EXPIRED • DO NOT USE"
+        elif suspicious:
+            status = "SUSPICIOUS"
+            verdict = "[WARNING] SUSPICIOUS UNIT • POTENTIAL COUNTERFEIT"
+        else:
+            status = "AUTHENTIC"
+            verdict = "[OK] AUTHENTIC PRODUCT • SECURE RECORD MATCH"
 
         summary = [
             f"## Verification Result: {status}",
@@ -1584,17 +1694,8 @@ class ToolStore:
             f"- **Batch Number:** {batch['batchNumber']}",
             f"- **Unit Index:** {unit_idx}",
             f"- **Scan Count for this Unit:** {scan_count}",
-            f"- **Blockchain Hash:** `{batch.get('blockchainHash', 'Verified')[:16]}...`",
-            "\n**Verdict:** "
-            + (
-                "[DANGER] SAFETY RECALL • DO NOT USE"
-                if batch.get("isRecalled")
-                else (
-                    "[WARNING] SUSPICIOUS UNIT • POTENTIAL COUNTERFEIT"
-                    if scan_count > 5
-                    else "[OK] AUTHENTIC PRODUCT • SECURE RECORD MATCH"
-                )
-            ),
+            f"- **Blockchain Hash:** `{(batch.get('blockchainHash') or 'Verified')[:16]}...`",
+            f"\n**Verdict:** {verdict}",
         ]
 
         return "\n".join(summary)
@@ -1678,7 +1779,7 @@ class ToolStore:
 
         # Enrich with batch count
         batch_count = await self.db.batches.count_documents(
-            {"productId": product["productId"]}
+            {"productId": product["productId"], "createdBy": u_id}
         )
 
         summary = [
@@ -1857,11 +1958,19 @@ class ToolStore:
         if not item:
             return f"Cabinet item '{identifier}' was not found. Verify the ID in your cabinet."
 
-        # Fetch batch and scan context
-        batch_info = await self.db["batches"].find_one(
-            {"batchNumber": item.get("batchNumber")},
-            {"isRecalled": 1, "isOnBlockchain": 1, "productName": 1},
-        )
+        # Fetch batch and scan context. Batch numbers repeat across manufacturers,
+        # so match the linked batch or the salt from the unit's QR code.
+        batch_query = None
+        if item.get("batchId"):
+            batch_query = {"_id": item["batchId"]}
+        elif item.get("salt") and not item.get("isUserAdded"):
+            batch_query = {"batchSalt": item["salt"].split(":")[0]}
+        batch_info = None
+        if batch_query:
+            batch_info = await self.db["batches"].find_one(
+                batch_query,
+                {"isRecalled": 1, "isOnBlockchain": 1, "productName": 1},
+            )
 
         status = "RECALLED" if batch_info and batch_info.get("isRecalled") else "Active"
         verified = batch_info.get("isOnBlockchain", False) if batch_info else False
@@ -1994,7 +2103,7 @@ class ToolStore:
         """Fetch all unique categories defined by the manufacturer."""
         u_id = self._to_obj_id(user_id)
         # Categories are stored in the 'categories' collection, unique per manufacturer
-        cursor = self.db["categories"].find({"userId": u_id}, {"name": 1})
+        cursor = self.db["categories"].find({"createdBy": u_id}, {"name": 1})
         results = await cursor.to_list(length=100)
         return [r["name"] for r in results]
 

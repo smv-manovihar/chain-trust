@@ -7,6 +7,8 @@ from collections import OrderedDict
 from typing import Optional
 from urllib.parse import urlparse
 
+from bson import ObjectId
+
 try:
     import boto3
 except Exception:
@@ -84,8 +86,48 @@ _document_cache: OrderedDict[str, tuple[str, float, int]] = OrderedDict()
 _current_cache_size = 0
 
 
-def _get_cache_key(url: str) -> str:
-    return hashlib.md5(url.encode()).hexdigest()
+def _get_cache_key(owner_id: str, url: str) -> str:
+    return hashlib.md5(f"{owner_id}:{url}".encode()).hexdigest()
+
+
+class DocumentError(Exception):
+    """The document could not be fetched or read."""
+
+
+def resolve_object_key(url: str, owner_id: str) -> str:
+    """
+    Turn a stored upload URL into an object key in the configured bucket.
+    Raises unless the key is one of the owner's own customer uploads.
+    """
+    bucket = get_settings().S3_BUCKET
+    parsed = urlparse(url)
+    path = parsed.path
+
+    if path.startswith("/api/media/"):
+        key = path[len("/api/media/") :]
+    elif parsed.scheme == "s3":
+        if parsed.netloc != bucket:
+            raise DocumentError("Document is not in the configured bucket")
+        key = path.lstrip("/")
+    elif parsed.scheme in ("http", "https"):
+        url_bucket, _, key = path.lstrip("/").partition("/")
+        if url_bucket != bucket:
+            raise DocumentError("Document is not in the configured bucket")
+    elif not parsed.scheme and not parsed.netloc:
+        key = path
+    else:
+        raise DocumentError("Unsupported document URL")
+
+    parts = key.split("/")
+    if (
+        len(parts) < 3
+        or parts[0] != "customer-uploads"
+        or parts[1] != owner_id
+        or any(part in ("", ".", "..") for part in parts)
+        or "\\" in key
+    ):
+        raise DocumentError("Document does not belong to this user")
+    return key
 
 
 def _evict_expired():
@@ -126,12 +168,16 @@ def _get_s3_client():
     return _s3_client
 
 
-async def fetch_and_parse(url: str, display_name: str) -> str:
-    """Download, parse and cache a document."""
+async def fetch_and_parse(url: str, display_name: str, owner_id: str) -> str:
+    """
+    Download, parse and cache one of the owner's documents.
+    Raises DocumentError instead of returning error text.
+    """
     global _current_cache_size
+    object_key = resolve_object_key(url, owner_id)
     _evict_expired()
 
-    key = _get_cache_key(url)
+    key = _get_cache_key(owner_id, url)
     if key in _document_cache:
         content, _, _ = _document_cache[key]
         _document_cache[key] = (content, time.time(), sys.getsizeof(content))
@@ -141,8 +187,10 @@ async def fetch_and_parse(url: str, display_name: str) -> str:
     # 2. Persistent Cache: Check MongoDB (Digitized content stored in prescriptions)
     try:
         db = get_db()
-        # Find by URL in the prescriptions collection
-        doc = await db.prescriptions.find_one({"url": url})
+        # Only this user's successfully digitized copy of the same file
+        doc = await db.prescriptions.find_one(
+            {"url": url, "userId": ObjectId(owner_id), "status": "completed"}
+        )
         if doc and doc.get("content"):
             content = doc["content"]
             
@@ -186,27 +234,8 @@ async def fetch_and_parse(url: str, display_name: str) -> str:
         s3 = _get_s3_client()
         settings = get_settings()
 
-        # Handle backend's relative proxy URLs (strip /api/media prefix)
-        if url.startswith("/api/media/"):
-            object_key = url.replace("/api/media/", "", 1)
-            bucket_name = settings.S3_BUCKET
-        else:
-            parsed_url = urlparse(url)
-            if parsed_url.scheme == "s3":
-                bucket_name = parsed_url.netloc
-                object_key = parsed_url.path.lstrip("/")
-            else:
-                # Fallback for path-style or virtual-hosted URLs (heuristic)
-                path_parts = parsed_url.path.strip("/").split("/", 1)
-                if len(path_parts) > 1:
-                    bucket_name = path_parts[0]
-                    object_key = path_parts[1]
-                else:
-                    bucket_name = settings.S3_BUCKET
-                    object_key = url.lstrip("/")
-
         # Download file
-        s3.download_file(bucket_name, object_key, str(temp_path))
+        s3.download_file(settings.S3_BUCKET, object_key, str(temp_path))
 
         await ensure_tesseract_installed()
 
@@ -227,7 +256,7 @@ async def fetch_and_parse(url: str, display_name: str) -> str:
         return content
 
     except Exception as e:
-        return f"Failed to fetch or parse document: {str(e)}"
+        raise DocumentError(f"Failed to fetch or parse document: {str(e)}") from e
     finally:
         if temp_path.exists():
             try:
@@ -237,6 +266,13 @@ async def fetch_and_parse(url: str, display_name: str) -> str:
 
 
 # --- Parser Implementations ---
+
+
+def _decode_text(data: bytes) -> str:
+    text, encoding = _decode_bytes(data)
+    if encoding == "binary":
+        raise DocumentError(text)
+    return text
 
 
 def _safe_read_bytes(path: str, max_bytes: Optional[int] = None):
@@ -275,6 +311,7 @@ def _extract_text_from_pdf(path: str):
 
         doc = fitz.open(path)
         ocr_pages_done = 0
+        ocr_error = None
         for i, page in enumerate(doc):
             text = page.get_text().strip()
             if len(text) > 50:
@@ -290,11 +327,13 @@ def _extract_text_from_pdf(path: str):
                         ocr_text = pytesseract.image_to_string(img)
                         texts.append(ocr_text.strip())
                         ocr_pages_done += 1
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        ocr_error = e
                 elif ocr_pages_done >= 50:
                     texts.append("[NOTE: Image-heavy document truncated at 50 pages for performance.]")
                     break
+        if ocr_error and not any(texts):
+            return None, f"OCR failed: {ocr_error}"
         return "\n\n--- Page Break ---\n\n".join(texts).strip(), None
     except Exception as fitz_err:
         if not pypdf:
@@ -350,43 +389,38 @@ def read_any_file(
     include_info: bool = True,
     line_numbers: bool = False,
 ) -> str:
-    """Reads content from various file types."""
+    """Reads content from various file types. Raises DocumentError on failure."""
     if not os.path.exists(file_path):
-        return f"File not found: {file_path}"
+        raise DocumentError("File not found")
 
     try:
         # File sizes (bytes) aren't 1:1 with char count (especially for PDFs or Images)
         # Cap max physical file size to 50 MB to allow processing of test.pdf
         data, size = _safe_read_bytes(file_path, max_bytes=1024 * 1024 * 50)
     except Exception as e:
-        return f"Could not read file (max 50 MB): {e}"
+        raise DocumentError(f"Could not read file (max 50 MB): {e}") from e
 
     ext = os.path.splitext(file_path)[1].lower()
     text_extracted = None
-    warnings = []
 
     if ext in (".txt", ".md", ".json", ".csv"):
-        text, enc = _decode_bytes(data)
-        text_extracted = text
+        text_extracted = _decode_text(data)
     elif ext == ".pdf":
-        txt, err = _extract_text_from_pdf(file_path)
+        text_extracted, err = _extract_text_from_pdf(file_path)
         if err:
-            text_extracted, _ = _decode_bytes(data)
-        else:
-            text_extracted = txt
+            raise DocumentError(f"Could not read PDF: {err}")
     elif ext == ".docx":
-        txt, err = _extract_text_from_docx(file_path)
+        text_extracted, err = _extract_text_from_docx(file_path)
         if err:
-            text_extracted, _ = _decode_bytes(data)
-        else:
-            text_extracted = txt
+            raise DocumentError(f"Could not read DOCX: {err}")
     elif ext in (".png", ".jpg", ".jpeg", ".webp"):
         info = _extract_image_info(file_path)
-        if "error" in info:
-            warnings.append(f"Image error: {info['error']}")
+        err = info.get("error") or info.get("ocr_text_error")
+        if err:
+            raise DocumentError(f"Could not read image: {err}")
         text_extracted = info.get("ocr_text", "")
     else:
-        text_extracted, enc = _decode_bytes(data)
+        text_extracted = _decode_text(data)
 
     if not text_extracted:
         text_extracted = "No text could be extracted from this document."

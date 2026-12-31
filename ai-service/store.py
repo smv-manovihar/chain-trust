@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from bson.errors import InvalidId
@@ -85,7 +86,7 @@ class ChatStore:
         """Lists chat sessions for a user with pagination, ordered by activity."""
         query = {"user_id": user_id}
         if search:
-            query["name"] = {"$regex": search, "$options": "i"}
+            query["name"] = {"$regex": re.escape(search), "$options": "i"}
 
         cursor = (
             self.db.chat_sessions.find(query)
@@ -194,16 +195,15 @@ class ChatStore:
             "assistant_message": self._serialize_doc(assist_msg),
         }
 
-    async def delete_message(self, message_id: str) -> bool:
+    async def delete_message(self, session_id: str, message_id: str) -> bool:
         """Deletes a message and ALL chronologically subsequent messages in the session."""
         try:
             message = await self.db.chat_messages.find_one(
-                {"_id": PyObjectId(message_id)}
+                {"_id": PyObjectId(message_id), "session_id": session_id}
             )
             if not message:
                 return False
 
-            session_id = message["session_id"]
             created_at = message["created_at"]
 
             # Delete this message and all messages created after it
@@ -222,17 +222,16 @@ class ChatStore:
             return False
 
     async def edit_user_message(
-        self, message_id: str, new_content: str
+        self, session_id: str, message_id: str, new_content: str
     ) -> Optional[Dict[str, Any]]:
         """Edits a user message, prunes downstream messages, and resets the assistant response."""
         try:
             message = await self.db.chat_messages.find_one(
-                {"_id": PyObjectId(message_id)}
+                {"_id": PyObjectId(message_id), "session_id": session_id}
             )
             if not message or message.get("role") != "user":
                 return None
 
-            session_id = message["session_id"]
             now = datetime.now(timezone.utc)
 
             # 1. Update the specific user message
@@ -299,16 +298,17 @@ class ChatStore:
         except InvalidId:
             return None
 
-    async def retry_message(self, message_id: str) -> Optional[Dict[str, Any]]:
+    async def retry_message(
+        self, session_id: str, message_id: str
+    ) -> Optional[Dict[str, Any]]:
         """Handles retrying a message by clearing downstream content and reusing or creating an assistant placeholder."""
         try:
             message = await self.db.chat_messages.find_one(
-                {"_id": PyObjectId(message_id)}
+                {"_id": PyObjectId(message_id), "session_id": session_id}
             )
             if not message:
                 return None
 
-            session_id = message["session_id"]
             created_at = message["created_at"]
             target_assistant = None
 
@@ -394,6 +394,17 @@ class ChatStore:
     ) -> str:
         """Centralized aggregator for view-specific data digests, delegating to tool_store."""
         return await tool_store.get_view_data(route, user_id, role, params, user_timezone)
+
+    async def get_prescription_record(
+        self, prescription_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Owner and storage URL of a prescription."""
+        try:
+            return await self.db.prescriptions.find_one(
+                {"_id": PyObjectId(prescription_id)}, {"userId": 1, "url": 1}
+            )
+        except InvalidId:
+            return None
 
     async def update_prescription(
         self, prescription_id: str, content: str, status: str = "completed"

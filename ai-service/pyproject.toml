@@ -19,3 +19,8 @@ dependencies = [
     "pypdf>=6.21.4",
     "pytesseract>=0.3.13",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
