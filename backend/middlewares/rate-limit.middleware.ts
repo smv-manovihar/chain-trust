@@ -13,6 +13,44 @@ export const loginLimiter = rateLimit({
 });
 
 /**
+ * Caps guesses against one account, whatever IP they come from. Each purpose has
+ * its own counter, so failed logins cannot also block a password reset.
+ */
+const accountLimiter = (field: 'email' | 'userId', max: number) => rateLimit({
+	windowMs: 15 * 60 * 1000,
+	max,
+	standardHeaders: true,
+	legacyHeaders: false,
+	skipSuccessfulRequests: true,
+	keyGenerator: (req) => String(req.body?.[field]).trim().toLowerCase(),
+	skip: (req) => !req.body?.[field],
+	message: { message: 'Too many attempts for this account. Please try again after 15 minutes.' },
+});
+
+// Above the per-IP limit, so one address cannot lock a victim out of logging in
+export const loginAccountLimiter = accountLimiter('email', 30);
+export const verifyEmailAccountLimiter = accountLimiter('email', 10);
+export const setupAccountLimiter = accountLimiter('userId', 10);
+export const resetPasswordAccountLimiter = accountLimiter('email', 10);
+
+/** Endpoints that send mail to whatever address the caller gives. */
+export const registerLimiter = rateLimit({
+	windowMs: 60 * 60 * 1000,
+	max: 10,
+	standardHeaders: true,
+	legacyHeaders: false,
+	message: { message: 'Too many accounts created from this network. Please try again later.' },
+});
+
+export const changeEmailLimiter = rateLimit({
+	windowMs: 10 * 60 * 1000,
+	max: 5,
+	standardHeaders: true,
+	legacyHeaders: false,
+	message: { message: 'Too many email requests. Please wait before trying again.' },
+});
+
+/**
  * Limiter for public verification scans
  * Prevents automated scraping of batch/unit data.
  */

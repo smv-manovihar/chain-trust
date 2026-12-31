@@ -24,6 +24,10 @@ export interface INotification extends Document {
 		medicineName?: string;
 		expiryDate?: Date; // Corrected to Date as per v11 Standard
 		ip?: string;
+		scheduledDate?: string;
+		scheduledTime?: string;
+		leadTimeApplied?: number;
+		unitKey?: string;
 	};
 	createdAt: Date;
 	updatedAt: Date;
@@ -74,7 +78,9 @@ const notificationSchema = new Schema<INotification>(
 			medicineName: { type: String },
 			expiryDate: { type: Date }, // Updated to Date for UTC
 			ip: { type: String },
+			scheduledDate: { type: String }, // For deduplication
 			scheduledTime: { type: String }, // For deduplication
+			unitKey: { type: String }, // For throttling per batch unit
 			leadTimeApplied: { type: Number }, // For deduplication
 		},
 	},
@@ -88,6 +94,12 @@ const notificationSchema = new Schema<INotification>(
 notificationSchema.index({ user: 1, isRead: 1 });
 notificationSchema.index({ user: 1, createdAt: -1 });
 notificationSchema.index({ 'metadata.cabinetItemId': 1, 'metadata.scheduledTime': 1, type: 1 });
+
+// One dose alert per scheduled dose, even if two cron ticks or instances race
+notificationSchema.index(
+	{ user: 1, 'metadata.cabinetItemId': 1, type: 1, 'metadata.scheduledDate': 1, 'metadata.scheduledTime': 1 },
+	{ unique: true, partialFilterExpression: { 'metadata.scheduledDate': { $type: 'string' } } },
+);
 
 /**
  * Enforce the 50-notification limit per user.

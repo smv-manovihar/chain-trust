@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { isValidObjectId } from 'mongoose';
 import CabinetItem from '../models/cabinet.model.js';
 import Scan from '../models/scan.model.js';
 import Batch from '../models/batch.model.js';
@@ -6,7 +7,9 @@ import Prescription from '../models/prescription.model.js';
 import DosageLog from '../models/dosage.model.js';
 import User from '../models/user.model.js';
 import { AI_SERVICE_URL, INTERNAL_API_KEY } from '../config/config.js';
-import { generateIdSlug, resolveItem } from '../utils/identifier.util.js';
+import { generateIdSlug } from '../utils/identifier.util.js';
+import { ownUploadKey } from '../utils/upload-key.util.js';
+import { escapeRegex } from '../utils/regex.util.js';
 import { sendNotification } from '../services/notification.service.js';
 import { isOccurrenceOnDay } from '../utils/medicine.util.js';
 
@@ -131,8 +134,15 @@ const calculateStreak = async (item: any, userTimezone: string = 'UTC'): Promise
 	return streak;
 };
 
-const refreshStreak = async (itemId: string, userTimezone: string = 'UTC'): Promise<number> => {
-	const item = await CabinetItem.findById(itemId);
+/** Keeps only the user's own prescriptions: linked ones are returned with their full content. */
+const ownPrescriptionIds = async (ids: unknown, userId: string) => {
+	// The edit page may send back the populated prescriptions
+	const valid = Array.isArray(ids) ? ids.map(id => id?._id ?? id).filter(id => isValidObjectId(id)) : [];
+	return valid.length === 0 ? [] : Prescription.find({ _id: { $in: valid }, userId }).distinct('_id');
+};
+
+const refreshStreak = async (itemId: string, userTimezone: string = 'UTC', ownerId?: string): Promise<number> => {
+	const item = await CabinetItem.findOne({ _id: itemId, ...(ownerId && { userId: ownerId }) });
 	if (!item) return 0;
 	const streak = await calculateStreak(item, userTimezone);
 	item.currentStreak = streak;
@@ -146,7 +156,8 @@ export const refreshStreakHandler = async (req: Request, res: Response): Promise
 		const { id } = req.params;
 		const timezoneHeader = req.headers['x-timezone'];
 		const userTimezone = (Array.isArray(timezoneHeader) ? timezoneHeader[0] : timezoneHeader) || 'UTC';
-		const streak = await refreshStreak(id as string, userTimezone);
+		// No user means the request came in with the internal secret
+		const streak = await refreshStreak(id as string, userTimezone, (req as any).user?.id);
 		res.json({ streak });
 	} catch (err) {
 		console.error("Error refreshing streak:", err);
@@ -310,13 +321,14 @@ export const getPersonalCabinet = async (req: Request, res: Response): Promise<v
 
 		const query: any = { userId };
 		if (searchTerm) {
+			const pattern = escapeRegex(searchTerm);
 			query.$or = [
-				{ name: { $regex: searchTerm, $options: 'i' } },
-				{ brand: { $regex: searchTerm, $options: 'i' } },
-				{ composition: { $regex: searchTerm, $options: 'i' } },
-				{ doctorName: { $regex: searchTerm, $options: 'i' } },
-				{ notes: { $regex: searchTerm, $options: 'i' } },
-				{ productId: { $regex: searchTerm, $options: 'i' } },
+				{ name: { $regex: pattern, $options: 'i' } },
+				{ brand: { $regex: pattern, $options: 'i' } },
+				{ composition: { $regex: pattern, $options: 'i' } },
+				{ doctorName: { $regex: pattern, $options: 'i' } },
+				{ notes: { $regex: pattern, $options: 'i' } },
+				{ productId: { $regex: pattern, $options: 'i' } },
 			];
 		}
 		if (status === 'all') {
@@ -482,11 +494,19 @@ export const addToCabinet = async (req: Request, res: Response): Promise<void> =
 			return;
 		}
 
-		let batchId = null;
-		if (!isUserAdded && productData.salt) {
-			const batchSalt = productData.salt.split(':')[0];
-			const batch = await resolveItem(Batch, batchSalt);
-			if (batch) batchId = batch._id;
+		let batch = null;
+		if (!isUserAdded && typeof productData.salt === 'string') {
+			batch = await Batch.findOne({ batchSalt: productData.salt.split(':')[0] });
+		}
+		const batchId = batch?._id ?? null;
+
+		// Own uploads, or the product images of the verified batch
+		const images: string[] = Array.isArray(productData.images) ? productData.images : [];
+		const allowedImages = images.filter(url =>
+			ownUploadKey(url, userId) || batch?.images?.includes(url));
+		if (isUserAdded && allowedImages.length !== images.length) {
+			res.status(400).json({ message: 'Images must be files you uploaded.' });
+			return;
 		}
 		
 		// Fetch user defaults for notifications
@@ -503,7 +523,7 @@ export const addToCabinet = async (req: Request, res: Response): Promise<void> =
 			medicineCode: productData.medicineCode,
 			composition: productData.composition,
 			expiryDate: productData.expiryDate,
-			images: productData.images || [],
+			images: allowedImages,
 			salt: productData.salt,
 			isUserAdded,
 			dosage: productData.dosage,
@@ -514,7 +534,7 @@ export const addToCabinet = async (req: Request, res: Response): Promise<void> =
 			doctorName: productData.doctorName,
 			notes: productData.notes,
 			reminderTimes: productData.reminderTimes || [],
-			prescriptionIds: productData.prescriptionIds || [],
+			prescriptionIds: await ownPrescriptionIds(productData.prescriptionIds, userId),
 			notificationOverrides: notificationOverrides
 		});
 
@@ -791,6 +811,20 @@ export const updateCabinetItem = async (req: Request, res: Response): Promise<vo
 		}
 		
 		delete updates.userId;
+		delete updates.batchId;
+
+		if (updates.images !== undefined) {
+			const valid = Array.isArray(updates.images) && updates.images.every((url: string) =>
+				ownUploadKey(url, userId) || item.images?.includes(url));
+			if (!valid) {
+				res.status(400).json({ message: 'Images must be files you uploaded.' });
+				return;
+			}
+		}
+
+		if (updates.prescriptionIds !== undefined) {
+			updates.prescriptionIds = await ownPrescriptionIds(updates.prescriptionIds, userId);
+		}
 
 		// Perform update
 		Object.assign(item, updates);
@@ -878,10 +912,11 @@ export const getUserPrescriptions = async (req: Request, res: Response): Promise
 
 		const query: any = { userId };
 		if (search) {
+			const pattern = escapeRegex(search);
 			query.$or = [
-				{ label: { $regex: search, $options: 'i' } },
-				{ doctorName: { $regex: search, $options: 'i' } },
-				{ notes: { $regex: search, $options: 'i' } },
+				{ label: { $regex: pattern, $options: 'i' } },
+				{ doctorName: { $regex: pattern, $options: 'i' } },
+				{ notes: { $regex: pattern, $options: 'i' } },
 			];
 		}
 
@@ -938,6 +973,11 @@ export const uploadPrescription = async (req: Request, res: Response): Promise<v
 
 		if (!url || !label) {
 			res.status(400).json({ message: 'URL and label are required' });
+			return;
+		}
+
+		if (!ownUploadKey(url, userId)) {
+			res.status(400).json({ message: 'The file must be one you uploaded.' });
 			return;
 		}
 

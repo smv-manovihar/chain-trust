@@ -4,7 +4,7 @@ import User from '../models/user.model.js';
 import Notification from '../models/notification.model.js';
 import DosageLog from '../models/dosage.model.js';
 import { sendDoseReminder, sendMissedDoseAlert } from '../utils/email.utils.js';
-import { isOccurrenceOnDay } from '../utils/medicine.util.js';
+import { isOccurrenceOnDay, getTriggerDate } from '../utils/medicine.util.js';
 import { wasRecentlyNotified } from '../utils/job.utils.js';
 
 /**
@@ -65,7 +65,9 @@ async function executeReminder(item: any, user: any, reminder: any, leadTime: nu
         }
         
         console.log(`[Jobs] [Reminder] Sent: ${item.name} for scheduled ${scheduledTime} (lead: ${leadTime}m)`);
-    } catch (error) {
+    } catch (error: any) {
+        // Another run already sent this one (unique index on the scheduled dose)
+        if (error?.code === 11000) return;
         console.error(`[Jobs] [Reminder] Execution failed for ${item.name}:`, error);
     }
 }
@@ -105,12 +107,7 @@ export const initReminderJob = () => {
 
 				// Filter reminders matching current Dispatch window + Frequency Rules
 				const windowReminders = item.reminderTimes?.filter(r => {
-					// Normalize reminder time to the current date for window comparison
-					const rDate = new Date(r.time);
-					const triggerDate = new Date(rDate.getTime() - leadTime * 60 * 1000);
-					
-					// Set to 'now' date part while preserving time
-					triggerDate.setUTCFullYear(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+					const triggerDate = getTriggerDate(r.time, leadTime, now);
 					
 					// 1. Check Window
 					const IsInWindow = triggerDate >= pastBound && triggerDate <= futureBound;
@@ -122,8 +119,7 @@ export const initReminderJob = () => {
 
 				try {
 					for (const reminder of windowReminders) {
-						const rDate = new Date(reminder.time);
-						const triggerTime = new Date(rDate.getTime() - leadTime * 60 * 1000).getTime();
+						const triggerTime = getTriggerDate(reminder.time, leadTime, now).getTime();
 						const delay = triggerTime - now.getTime();
 
 						if (delay <= 0) {
@@ -237,7 +233,8 @@ export const initMissedDoseJob = () => {
                             }
                         }
                     }
-                } catch (itemError) {
+                } catch (itemError: any) {
+                    if (itemError?.code === 11000) continue;
                     console.error(`[Jobs Error] Failed to process missed dose for item ${item._id}:`, itemError);
                 }
             }

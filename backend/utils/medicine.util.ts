@@ -42,3 +42,13 @@ export const isOccurrenceOnDay = (reminder: any, date: Date): boolean => {
 
 	return false;
 };
+
+/**
+ * The moment today's alert for a reminder is due. `reminderTime` carries the date
+ * the reminder was created, so only its time of day is used.
+ */
+export const getTriggerDate = (reminderTime: Date, leadTimeMinutes: number, now: Date): Date => {
+	const triggerDate = new Date(new Date(reminderTime).getTime() - leadTimeMinutes * 60 * 1000);
+	triggerDate.setUTCFullYear(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+	return triggerDate;
+};

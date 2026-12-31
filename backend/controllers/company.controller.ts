@@ -15,6 +15,11 @@ export const inviteEmployee = async (req: Request, res: Response): Promise<void>
     return;
   }
 
+  if (role && role !== 'employee') {
+    res.status(400).json({ message: 'Only employees can be invited' });
+    return;
+  }
+
   try {
 		// 1. Verify admin has a company
 		const company = await Company.findOne({ adminId: adminUser.id });
@@ -48,11 +53,13 @@ export const inviteEmployee = async (req: Request, res: Response): Promise<void>
 			email: email.toLowerCase(),
 			password: hashedPassword,
 			name: name || 'Employee',
-			role: role || 'employee',
+			role: 'employee',
 			companyId: company._id, // Direct assignment, assuming schema uses companyId
 			companyPolicies: company.policies,
 			isActive: true, // Active immediately since password is set
-			isEmailVerified: true, // Pre-verified since admin invited
+			// The admin typed this address and knows the password, so nobody has proved
+			// they own the mailbox yet. A code is sent once they pick their own password.
+			isEmailVerified: false,
 			mustChangePassword: true, // Force change on first login
 			
 			// Profile placeholders

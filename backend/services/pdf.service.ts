@@ -7,6 +7,9 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_PATH = path.join(__dirname, '../../frontend/public/chain-trust-icon.png');
 
+// One request renders at most this many labels; larger batches download in parts
+export const MAX_LABELS_PER_PDF = 5000;
+
 export interface QRSettings {
   qrSize: number; // in mm
   columns: number;
@@ -23,7 +26,8 @@ export interface QRSettings {
 export const generateBatchPDF = async (
     batch: any, 
     settings: QRSettings, 
-    stream: NodeJS.WritableStream
+    stream: NodeJS.WritableStream,
+    part = 1
 ): Promise<void> => {
     return new Promise((resolve, reject) => {
         const doc = new PDFDocument({
@@ -74,9 +78,11 @@ export const generateBatchPDF = async (
         // Use a self-executing async function to handle the loop
         (async () => {
             try {
-                for (let i = 0; i < batch.quantity; i++) {
+                const first = (part - 1) * MAX_LABELS_PER_PDF;
+                const end = Math.min(first + MAX_LABELS_PER_PDF, batch.quantity);
+                for (let i = first; i < end; i++) {
                     // Yield to event loop every 50 units (FIX-001)
-                    if (i > 0 && i % 50 === 0) {
+                    if (i > first && i % 50 === 0) {
                         await new Promise(resolve => setImmediate(resolve));
                     }
 

@@ -1,5 +1,6 @@
 import { Schema, model, Document, Types } from 'mongoose';
 import { deleteFile } from '../services/s3.service.js';
+import { ownUploadKey } from '../utils/upload-key.util.js';
 
 export interface IPrescription extends Document {
 	userId: Types.ObjectId;
@@ -37,7 +38,7 @@ const prescriptionSchema = new Schema<IPrescription>(
 
 // Middleware to clean up S3 file on deletion
 prescriptionSchema.post('findOneAndDelete', async function (doc) {
-	if (doc && doc.url) {
+	if (doc && ownUploadKey(doc.url, doc.userId)) {
 		try {
 			await deleteFile(doc.url);
 		} catch (error) {

@@ -3,7 +3,7 @@ import { PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import multer from 'multer';
 import path from 'path';
 import crypto from 'crypto';
-import { authenticateJWT as protect, checkRole } from '../middlewares/auth.middleware.js';
+import { authenticateJWT as protect, checkRole, requireVerifiedEmail } from '../middlewares/auth.middleware.js';
 import { s3Client, S3_BUCKET } from '../services/s3.service.js';
 
 const router:Router = Router();
@@ -25,9 +25,27 @@ const upload = multer({
 	},
 });
 
+// The type comes from the extension, never from the uploader: these files are served from
+// the API's own origin, where HTML would run as part of the app.
+const CONTENT_TYPES: Record<string, string> = {
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.webp': 'image/webp',
+	'.pdf': 'application/pdf',
+};
+const contentTypeFor = (key: string, stored = '') =>
+	CONTENT_TYPES[path.extname(key).toLowerCase()] ??
+	(/^image\/(?!svg)/i.test(stored) ? stored : 'application/octet-stream');
+
+router.use((_req, res, next) => {
+	res.setHeader('X-Content-Type-Options', 'nosniff');
+	next();
+});
+
 const checkUploadAuth = checkRole(['manufacturer', 'employee', 'customer']);
 
-router.post('/', protect, checkUploadAuth, upload.array('images', 5), async (req, res) => {
+router.post('/', protect, requireVerifiedEmail, checkUploadAuth, upload.array('images', 5), async (req, res) => {
 	try {
 		if (!req.files || (req.files as Express.Multer.File[]).length === 0) {
 			return res.status(400).json({ message: 'No files uploaded' });
@@ -48,7 +66,7 @@ router.post('/', protect, checkUploadAuth, upload.array('images', 5), async (req
 				Bucket: S3_BUCKET,
 				Key: key,
 				Body: file.buffer,
-				ContentType: file.mimetype,
+				ContentType: contentTypeFor(key),
 			});
 
 			await s3Client.send(command);
@@ -86,7 +104,7 @@ router.get('/products/*key', async (req, res) => {
 			return res.status(404).json({ message: 'File not found' });
 		}
 
-		res.setHeader('Content-Type', ContentType || 'image/jpeg');
+		res.setHeader('Content-Type', contentTypeFor(key, ContentType));
 		res.setHeader('Cache-Control', 'public, max-age=86400');
 		(Body as any).pipe(res);
 	} catch (error: any) {
@@ -126,7 +144,7 @@ router.get('/customer-uploads/*key', protect, async (req, res) => {
 			return res.status(404).json({ message: 'File not found' });
 		}
 
-		res.setHeader('Content-Type', ContentType || 'application/octet-stream');
+		res.setHeader('Content-Type', contentTypeFor(fullKey, ContentType));
 		res.setHeader('Cache-Control', 'private, max-age=3600');
 		(Body as any).pipe(res);
 	} catch (error: any) {
@@ -144,7 +162,7 @@ router.get('/*key', async (req, res) => {
 		const keyParam = req.params.key as unknown;
 		const key = Array.isArray(keyParam) ? keyParam.join('/') : (keyParam as string);
 		// Don't allow access onto customer-uploads through public catch-all
-		if (key.startsWith('customer-uploads')) {
+		if (key.replace(/^\/+/, '').startsWith('customer-uploads')) {
 			return res.status(401).json({ message: 'Authentication required' });
 		}
 
@@ -158,7 +176,7 @@ router.get('/*key', async (req, res) => {
 			return res.status(404).json({ message: 'File not found' });
 		}
 
-		res.setHeader('Content-Type', ContentType || 'image/jpeg');
+		res.setHeader('Content-Type', contentTypeFor(key, ContentType));
 		res.setHeader('Cache-Control', 'public, max-age=86400');
 		(Body as any).pipe(res);
 	} catch (error: any) {

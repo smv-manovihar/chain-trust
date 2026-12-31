@@ -3,8 +3,19 @@ import { Types, isValidObjectId } from 'mongoose';
 import Product, { EnrollmentStatus } from '../models/product.model.js';
 import Batch from '../models/batch.model.js';
 import s3Service from '../services/s3.service.js';
+import { escapeRegex } from '../utils/regex.util.js';
 
 const PRODUCT_ID_REGEX = /^[a-zA-Z0-9\-_.]+$/;
+
+// Image URLs are client-supplied, so only delete product uploads nothing else uses
+export const deleteUnusedProductImages = async (images: string[], productId: Types.ObjectId) => {
+	for (const url of images) {
+		if (!/^(\/api\/media\/)?products\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(url)) continue;
+		if (await Product.exists({ _id: { $ne: productId }, images: url })) continue;
+		if (await Batch.exists({ product: { $ne: productId }, images: url })) continue;
+		await s3Service.deleteFile(url);
+	}
+};
 
 // POST /api/products — Create a new catalogue product
 export const createProduct = async (req: Request, res: Response) => {
@@ -73,8 +84,8 @@ export const listProducts = async (req: Request, res: Response) => {
 
 		if (search) {
 			matchQuery.$or = [
-				{ name: { $regex: search, $options: 'i' } },
-				{ productId: { $regex: search, $options: 'i' } },
+				{ name: { $regex: escapeRegex(search), $options: 'i' } },
+				{ productId: { $regex: escapeRegex(search), $options: 'i' } },
 			];
 		}
 
@@ -202,7 +213,7 @@ export const updateProduct = async (req: Request, res: Response) => {
 			
 			// Reliability: Non-blocking fire-and-forget cleanup
 			if (removedImages.length > 0) {
-				Promise.all(removedImages.map(img => s3Service.deleteFile(img)))
+				deleteUnusedProductImages(removedImages, product._id)
 					.catch(err => console.error('Background: Failed to cleanup some images during product update:', err));
 			}
 			
@@ -251,7 +262,7 @@ export const deleteProduct = async (req: Request, res: Response) => {
 
 		// Reliability: Non-blocking fire-and-forget cleanup
 		if (product.images && product.images.length > 0) {
-			Promise.all(product.images.map(img => s3Service.deleteFile(img)))
+			deleteUnusedProductImages(product.images, product._id)
 				.catch(err => console.error('Background: Failed to cleanup images during product deletion:', err));
 		}
 

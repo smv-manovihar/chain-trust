@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadBucketCommand, CreateBucketCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, ListObjectsV2Command, HeadBucketCommand, CreateBucketCommand } from '@aws-sdk/client-s3';
 import {
 	S3_ENDPOINT,
 	S3_REGION,
@@ -6,10 +6,6 @@ import {
 	S3_SECRET_KEY,
 	S3_BUCKET,
 } from '../config/config.js';
-
-if (!S3_ACCESS_KEY || !S3_SECRET_KEY) {
-	console.warn('S3 credentials are missing. Media features will be limited.');
-}
 
 const s3Client = new S3Client({
 	endpoint: S3_ENDPOINT,
@@ -67,6 +63,19 @@ export const deleteFile = async (fileUrl: string) => {
 		console.error(`Error deleting file from S3: ${fileUrl}`, error);
 		return false;
 	}
+};
+
+/** Deletes everything in one user's upload folder. */
+export const deleteUserUploads = async (userId: string) => {
+	const Prefix = `customer-uploads/${userId}/`;
+	let ContinuationToken: string | undefined;
+	do {
+		const page = await s3Client.send(new ListObjectsV2Command({ Bucket: S3_BUCKET, Prefix, ContinuationToken }));
+		for (const object of page.Contents ?? []) {
+			await deleteFile(object.Key!);
+		}
+		ContinuationToken = page.NextContinuationToken;
+	} while (ContinuationToken);
 };
 
 export { s3Client, S3_BUCKET };

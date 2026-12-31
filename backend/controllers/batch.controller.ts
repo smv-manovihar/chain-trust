@@ -6,19 +6,24 @@ import Product from '../models/product.model.js';
 import Scan from '../models/scan.model.js';
 import * as pdfService from '../services/pdf.service.js';
 import geoip from 'geoip-lite';
-import requestIp from 'request-ip';
 import { calculateSuspiciousness } from '../utils/suspicious.util.js';
-import { getGeoLocation } from '../utils/geo.util.js';
-import CabinetItem from '../models/cabinet.model.js';
 import { resolveItem } from '../utils/identifier.util.js';
-import { getOnChainBatch } from '../services/blockchain.service.js';
-import { sendNotification, sendBulkNotifications } from '../services/notification.service.js';
-import NodeCache from 'node-cache';
+import { syncRecallState } from '../services/batch-state.service.js';
+import { isAnchored, matchesOnChain, readOnChainBatch, type OnChainBatch } from '../services/blockchain.service.js';
+import { sendNotification } from '../services/notification.service.js';
+import { escapeRegex } from '../utils/regex.util.js';
+import { isExpired } from '../utils/expiry.util.js';
 
 const BATCH_NUMBER_REGEX = /^[a-zA-Z0-9\-_.]+$/;
+const NOT_ANCHORED_MESSAGE = 'This batch could not be confirmed on the blockchain. It stays pending until it is.';
+const isValidQuantity = (quantity: unknown) =>
+	Number.isInteger(Number(quantity)) && Number(quantity) >= 1 && Number(quantity) <= 10000000;
 
-// [FIX-007] Initialize Blockchain Cache: 5-minute TTL (300 seconds)
-const blockchainCache = new NodeCache({ stdTTL: 300, checkperiod: 60 });
+/** Compares a JSON value with a stored one; dates by their time, everything else as text. */
+const isSameValue = (sent: unknown, stored: unknown): boolean =>
+	stored instanceof Date
+		? new Date(sent as string).getTime() === stored.getTime()
+		: String(sent ?? '') === String(stored ?? '');
 
 /**
  * Derive a unit-level salt from a batch salt and unit index.
@@ -35,92 +40,36 @@ function deriveUnitSalt(batchSalt: string, unitIndex: number): string {
  * Find the batch that contains a given unit salt.
  * QR encodes salt in format "batchSalt:unitIndex"
  */
-async function findBatchByUnitSalt(salt: string): Promise<{ batch: any; unitIndex: number } | null> {
+async function findBatchByUnitSalt(salt: string): Promise<{ batch: any; unitIndex: number } | { code: string }> {
 	// Support 3-part format: batchSalt:unitIndex:unitHash
-	if (salt.includes(':')) {
-		const parts = salt.split(':');
-		if (parts.length < 2) return null;
+	const parts = salt.split(':');
+	if (parts.length < 2) return { code: 'INVALID_CODE' };
 
-		const batchSalt = parts[0];
-		const unitIndex = parseInt(parts[1], 10);
-		const providedHash = parts[2]; // Optional in old format, required in new
+	const batchSalt = parts[0];
+	const unitIndex = parseInt(parts[1], 10);
+	const providedHash = parts[2]; // Optional in old format, required in new
 
-		if (isNaN(unitIndex)) return null;
+	if (isNaN(unitIndex)) return { code: 'INVALID_CODE' };
 
-		const batch = await Batch.findOne({ batchSalt });
-		if (!batch) return null;
+	const batch = await Batch.findOne({ batchSalt });
+	// Says nothing about the product: the blockchain may still hold the batch
+	if (!batch) return { code: 'BATCH_UNKNOWN' };
 
-		// Verify the unit index is within range
-		if (unitIndex < 0 || unitIndex >= batch.quantity) return null;
+	// Verify the unit index is within range
+	if (batch.quantity !== undefined && (unitIndex < 0 || unitIndex >= batch.quantity)) return { code: 'UNIT_OUT_OF_RANGE' };
 
-		// Cryptographic Integrity Check: Verify the hash if provided
-		// If the providedHash exists, it MUST match the derived salt.
-		// This prevents tampering with the unitIndex.
-		if (providedHash) {
-			const expectedHash = deriveUnitSalt(batchSalt, unitIndex);
-			if (providedHash !== expectedHash) {
-				console.warn(`[Security] QR Integrity check failed for batch ${batchSalt} unit ${unitIndex}`);
-				return null;
-			}
+	// Cryptographic Integrity Check: Verify the hash if provided
+	// If the providedHash exists, it MUST match the derived salt.
+	// This prevents tampering with the unitIndex.
+	if (providedHash) {
+		const expectedHash = deriveUnitSalt(batchSalt, unitIndex);
+		if (providedHash !== expectedHash) {
+			console.warn(`[Security] QR Integrity check failed for batch ${batchSalt} unit ${unitIndex}`);
+			return { code: 'HASH_MISMATCH' };
 		}
-
-		return { batch, unitIndex };
 	}
 
-	return null;
-}
-
-/**
- * Synchronizes the batch's state (isRecalled, blockchainHash) with the actual
- * blockchain state. This is called during verification and detail views to 
- * ensure local data matches the immutable truth.
- * uses [FIX-007] RPC Caching to reduce latency.
- */
-export const syncBatchWithBlockchain = async (batch: any, newTxHash?: string) => {
-	try {
-		// [FIX-007] RPC Caching Layer
-		const cacheKey = `bc_${batch.batchSalt}`;
-		let onChainData = blockchainCache.get(cacheKey) as any;
-
-		if (!onChainData) {
-			onChainData = await getOnChainBatch(batch.batchSalt);
-			if (onChainData) {
-				blockchainCache.set(cacheKey, onChainData);
-			}
-		}
-
-		if (!onChainData) {
-			// console.warn(`[Blockchain Sync] Batch ${batch.batchSalt} not found on-chain.`);
-			return batch;
-		}
-
-		let hasChanged = false;
-
-		// 2. Sync isRecalled status
-		if (batch.isRecalled !== onChainData.isRecalled) {
-			console.log(`[Blockchain Sync] Updating isRecalled status: ${batch.isRecalled} -> ${onChainData.isRecalled}`);
-			batch.isRecalled = onChainData.isRecalled;
-			hasChanged = true;
-		}
-
-		// 3. Update blockchainHash if a new transaction occurred or if it's currently missing
-		if (newTxHash && batch.blockchainHash !== newTxHash) {
-			console.log(`[Blockchain Sync] Updating transaction hash: ${batch.blockchainHash} -> ${newTxHash}`);
-			batch.blockchainHash = newTxHash;
-			hasChanged = true;
-		}
-
-		// 4. Persistence
-		if (hasChanged) {
-			await batch.save();
-			console.log(`[Blockchain Sync] Batch ${batch.batchNumber} synchronized.`);
-		}
-
-		return batch;
-	} catch (error) {
-		console.error(`[Blockchain Sync] Failure for batch ${batch.batchSalt}:`, error);
-		return batch;
-	}
+	return { batch, unitIndex };
 }
 
 // POST /api/batches — Create a new batch from a catalogue product
@@ -156,7 +105,7 @@ export const createBatch = async (req: Request, res: Response) => {
 				return res.status(400).json({ message: 'Batch number contains invalid characters.' });
 			}
 
-			if (quantity < 1 || quantity > 10000000) {
+			if (!isValidQuantity(quantity)) {
 				return res.status(400).json({ message: 'Quantity must be between 1 and 10,000,000' });
 			}
 		}
@@ -178,6 +127,10 @@ export const createBatch = async (req: Request, res: Response) => {
 			}
 		}
 
+		if (status === 'completed' && !(await isAnchored({ batchSalt, batchNumber, quantity }))) {
+			return res.status(409).json({ message: NOT_ANCHORED_MESSAGE });
+		}
+
 		const newBatch = new Batch({
 			batchNumber,
 			product: product._id,
@@ -195,7 +148,7 @@ export const createBatch = async (req: Request, res: Response) => {
 			description,
 			batchSalt: batchSalt || undefined,
 			blockchainHash: blockchainHash || '',
-			isOnBlockchain: !!blockchainHash,
+			isOnBlockchain: status === 'completed',
 			isRecalled: false,
 			createdBy: userId,
 			status: (status as EnrollmentStatus) || 'pending',
@@ -239,10 +192,15 @@ export const updateBatch = async (req: Request, res: Response) => {
 			}
 		}
 
+		if (updates.quantity !== undefined && !isValidQuantity(updates.quantity)) {
+			return res.status(400).json({ message: 'Quantity must be between 1 and 10,000,000' });
+		}
+		const finalizing = updates.status === 'completed' && batch.status !== 'completed';
+
 		// Immutability Check: Core batch details cannot be changed once finalized
 		if (batch.status === 'completed') {
-			const immutableFields = ['batchNumber', 'quantity', 'manufactureDate', 'batchSalt', 'product'];
-			const attemptedImmutables = immutableFields.filter(field => updates[field] !== undefined && updates[field] !== (batch as any)[field]);
+			const immutableFields = ['batchNumber', 'quantity', 'manufactureDate', 'expiryDate', 'batchSalt', 'product', 'status'];
+			const attemptedImmutables = immutableFields.filter(field => updates[field] !== undefined && !isSameValue(updates[field], (batch as any)[field]));
 			if (attemptedImmutables.length > 0) {
 				return res.status(400).json({ 
 					message: `Cannot update immutable fields (${attemptedImmutables.join(', ')}) on a completed batch.` 
@@ -262,7 +220,10 @@ export const updateBatch = async (req: Request, res: Response) => {
 			}
 		});
 
-		if (updates.blockchainHash) {
+		if (finalizing) {
+			if (!(await isAnchored(batch))) {
+				return res.status(409).json({ message: NOT_ANCHORED_MESSAGE });
+			}
 			batch.isOnBlockchain = true;
 		}
 
@@ -291,9 +252,9 @@ export const listBatches = async (req: Request, res: Response) => {
 
 		if (search) {
 			matchQuery.$or = [
-				{ batchNumber: { $regex: search, $options: 'i' } },
-				{ productName: { $regex: search, $options: 'i' } },
-				{ productId: { $regex: search, $options: 'i' } },
+				{ batchNumber: { $regex: escapeRegex(search), $options: 'i' } },
+				{ productName: { $regex: escapeRegex(search), $options: 'i' } },
+				{ productId: { $regex: escapeRegex(search), $options: 'i' } },
 			];
 		}
 
@@ -359,11 +320,14 @@ export const updateBatchStatus = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: 'Only pending batches can be updated.' });
 		}
 
-		batch.status = status;
-		if (status === 'completed' && blockchainHash) {
-			batch.blockchainHash = blockchainHash;
+		if (status === 'completed') {
+			if (!(await isAnchored(batch))) {
+				return res.status(409).json({ message: NOT_ANCHORED_MESSAGE });
+			}
 			batch.isOnBlockchain = true;
+			if (blockchainHash) batch.blockchainHash = blockchainHash;
 		}
+		batch.status = status;
 
 		await batch.save();
 
@@ -390,7 +354,7 @@ export const getBatch = async (req: Request, res: Response) => {
 		}
 
 		// Perform blockchain synchronization in the background to avoid blocking the detail view
-		syncBatchWithBlockchain(batch).catch(err => console.error('[Background Sync] Error:', err));
+		syncRecallState(batch).catch(err => console.error('[Background Sync] Error:', err));
 
 		res.json({ batch });
 	} catch (error) {
@@ -411,8 +375,8 @@ export const getBatchQRData = async (req: Request, res: Response) => {
 			return res.status(404).json({ message: 'Batch not found' });
 		}
 
-		const page = parseInt(req.query.page as string) || 1;
-		const limit = parseInt(req.query.limit as string) || 50;
+		const page = Math.max(1, parseInt(req.query.page as string) || 1);
+		const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
 		const startIdx = (page - 1) * limit;
 		const endIdx = Math.min(startIdx + limit, (batch as any).quantity);
 
@@ -458,26 +422,47 @@ export const getBatchQRData = async (req: Request, res: Response) => {
 // POST /api/batches/verify-scan — Public endpoint: verify a product and track scan count
 export const verifyScan = async (req: Request, res: Response) => {
 	try {
-		const { salt, visitorId, lat, lng } = req.body;
-		const ip = requestIp.getClientIp(req) || req.socket.remoteAddress || 'unknown';
-
+		const { salt, visitorId } = req.body;
+		// Client-supplied IP headers and coordinates would let a cloner fake its location
+		const ip = req.ip || req.socket.remoteAddress || 'unknown';
+		
 		// 1. Initial Logging
 		console.log(`\x1b[36m[Verification]\x1b[0m Incoming Scan | Salt: ${salt?.substring(0, 8)}... | IP: ${ip} | Visitor: ${visitorId || 'legacy'}`);
 
-		if (!salt) {
+		if (!salt || typeof salt !== 'string') {
 			return res.status(400).json({ message: 'Salt value is required' });
 		}
 
 		const result = await findBatchByUnitSalt(salt);
-		if (!result) {
-			console.log(`\x1b[31m[Verification]\x1b[0m 404 - Product/Salt Not Found | Salt: ${salt.substring(0, 8)}... | IP: ${requestIp.getClientIp(req)}`);
+		if ('code' in result) {
+			console.log(`\x1b[31m[Verification]\x1b[0m 404 - Product/Salt Not Found | Salt: ${salt.substring(0, 8)}... | IP: ${ip}`);
 			return res.status(404).json({
 				message: 'Product not found',
+				code: result.code,
 				isValid: false,
 			});
 		}
 
 		const { batch, unitIndex } = result;
+		if (batch.status !== 'completed') {
+			// The browser may have closed between the transaction and finalizing
+			let onChain: OnChainBatch | null = null;
+			if (batch.batchSalt) {
+				try {
+					onChain = await readOnChainBatch(batch.batchSalt);
+				} catch (chainError) {
+					// Not a verdict on the product: the client falls back to its own chain read
+					console.error('[Verification] Blockchain node unreachable:', chainError);
+					return res.status(503).json({ message: 'Verification is temporarily unavailable. Please try again.' });
+				}
+			}
+			if (!matchesOnChain(batch, onChain)) {
+				return res.status(404).json({ message: 'Batch enrollment is not complete', code: 'ENROLLMENT_INCOMPLETE', isValid: false });
+			}
+			batch.status = 'completed';
+			batch.isOnBlockchain = true;
+			await batch.save();
+		}
 		// Populate product to check access levels
 		await batch.populate('product');
 		const product = batch.product as any;
@@ -486,8 +471,8 @@ export const verifyScan = async (req: Request, res: Response) => {
 		const user = (req as any).user;
 		const userId = user ? user._id : undefined;
 
-		let latitude = lat !== undefined ? Number(lat) : undefined;
-		let longitude = lng !== undefined ? Number(lng) : undefined;
+		let latitude: number | undefined;
+		let longitude: number | undefined;
 		let city, country;
 
 		// Reliability FIX-005: Use local, synchronous lookup first to prevent external API blocking
@@ -496,18 +481,9 @@ export const verifyScan = async (req: Request, res: Response) => {
 			if (pGeo) {
 				city = pGeo.city;
 				country = pGeo.country;
-				if (latitude === undefined && longitude === undefined) {
-					latitude = pGeo.ll[0];
-					longitude = pGeo.ll[1];
-				}
+				latitude = pGeo.ll?.[0];
+				longitude = pGeo.ll?.[1];
 			}
-
-			// Background enrichment: Fire-and-forget external API for more precision
-			getGeoLocation(ip).then(freeGeo => {
-				if (freeGeo) {
-					console.log(`[Geolocation] Background Enrichment for ${ip}: ${freeGeo.cityName}`);
-				}
-			}).catch(() => {}); 
 		} else if (ip === '::1' || ip === '127.0.0.1') {
 			city = 'Local Development';
 			country = 'Internal Network';
@@ -516,28 +492,8 @@ export const verifyScan = async (req: Request, res: Response) => {
 		// Calculate Suspiciousness using the history of scans
 		const suspiciousResult = await calculateSuspiciousness(batch._id, unitIndex, ip, latitude, longitude);
 
-		// If suspicious, create a Notification for the manufacturer
 		if (suspiciousResult.isSuspicious) {
 			console.log(`\x1b[33m[Verification]\x1b[0m Flagged Suspicious | Reason: ${suspiciousResult.reason} | Batch: ${batch.batchNumber} | Unit: #${unitIndex+1}`);
-			try {
-				await sendNotification({
-					user: batch.createdBy.toString(),
-					type: 'suspicious_scan',
-					title: 'Suspicious Scan Detected',
-					message: `A suspicious scan was flagged for ${batch.productName} (Batch: ${batch.batchNumber}). Reason: ${suspiciousResult.reason}`,
-					link: `/manufacturer/batches/${batch._id}`,
-					metadata: {
-						batchId: batch._id,
-						productId: batch.product,
-						ip,
-						medicineName: batch.productName,
-						batchNumber: batch.batchNumber,
-						reason: suspiciousResult.reason
-					}
-				});
-			} catch (notifError) {
-				console.error('Error creating suspicious scan notification:', notifError);
-			}
 		}
 
 		// Attempt to record a unique scan
@@ -573,6 +529,31 @@ export const verifyScan = async (req: Request, res: Response) => {
 				// We no longer update the batch model for scan counts per user instruction.
 				// The Scan collection is the solo source of truth.
 				newCount += 1;
+
+				// Repeat scans do not alert again, and one unit alerts at most once a day
+				if (suspiciousResult.isSuspicious) {
+					try {
+						await sendNotification({
+							user: batch.createdBy.toString(),
+							type: 'suspicious_scan',
+							title: 'Suspicious Scan Detected',
+							message: `A suspicious scan was flagged for ${batch.productName} (Batch: ${batch.batchNumber}). Reason: ${suspiciousResult.reason}`,
+							link: `/manufacturer/batches/${batch._id}`,
+							metadata: {
+								batchId: batch._id,
+								productId: batch.product,
+								unitKey: `${batch._id}:${unitIndex}`,
+								ip,
+								medicineName: batch.productName,
+								batchNumber: batch.batchNumber,
+								reason: suspiciousResult.reason
+							},
+							throttle: { window: 'daily', key: 'unitKey' }
+						});
+					} catch (notifError) {
+						console.error('Error creating suspicious scan notification:', notifError);
+					}
+				}
 
 				console.log(`\x1b[32m[Verification]\x1b[0m New Unique Scan Saved | ID: ${newScan._id} | Location: ${city || 'Unknown'}, ${country || 'Unknown'} | Risk: ${newScan.isSuspicious ? 'HIGH' : 'Safe'}`);
 
@@ -622,10 +603,13 @@ export const verifyScan = async (req: Request, res: Response) => {
 		}
 
 		// Trigger background blockchain synchronization without awaiting it
-		syncBatchWithBlockchain(batch).catch(err => console.error('[Background Sync] Error:', err));
+		syncRecallState(batch).catch(err => console.error('[Background Sync] Error:', err));
+
+		const expired = isExpired(batch.expiryDate);
 
 		res.json({
-			isValid: !batch.isRecalled,
+			isValid: !batch.isRecalled && !expired,
+			isExpired: expired,
 			product: {
 				// Masked: productId, categories, totalUnits NOT sent to customer
 				productName: batch.productName,
@@ -649,6 +633,29 @@ export const verifyScan = async (req: Request, res: Response) => {
 		console.error('Verify scan error:', error);
 		res.status(500).json({ message: 'Internal server error' });
 	}
+};
+
+/**
+ * Confirms a recall or restore on the blockchain before claiming it. The transaction
+ * is already mined when the browser calls this, so an unconfirmed one is checked again
+ * by the reconciliation job, which then notifies the customers.
+ */
+const confirmRecallState = async (batch: IBatch, isRecalled: boolean, txHash: string | undefined, res: Response) => {
+	const later = 'Customers will be notified once the server can confirm it.';
+	const state = isRecalled ? 'recalled' : 'restored';
+	let onChain: OnChainBatch | null;
+	try {
+		onChain = await syncRecallState(batch, { fresh: true, txHash });
+	} catch (error) {
+		console.error('[Blockchain Sync] Could not confirm recall state:', error);
+		await Batch.updateOne({ _id: batch._id }, { recallCheckPending: true });
+		return res.status(503).json({ message: `The server could not reach the blockchain to confirm this. ${later}`, code: 'CHAIN_UNREACHABLE' });
+	}
+	if (onChain?.isRecalled !== isRecalled) {
+		await Batch.updateOne({ _id: batch._id }, { recallCheckPending: true });
+		return res.status(409).json({ message: `The blockchain does not show this batch as ${state} yet. ${later}`, code: 'NOT_CONFIRMED' });
+	}
+	return res.json({ message: `Batch ${state} successfully`, batch });
 };
 
 // POST /api/batches/:batchNumber/recall — Recall a batch
@@ -677,42 +684,7 @@ export const recallBatch = async (req: Request, res: Response) => {
 			return res.status(403).json({ message: 'Not authorized to recall this batch' });
 		}
 
-		// Update backend state and link to the new transaction hash via forced sync
-		// [FIX-007] Invalidate cache for real-time consistency on status change
-		blockchainCache.del(`bc_${batch.batchSalt}`);
-		await syncBatchWithBlockchain(batch, transactionHash);
-
-		// Notify users who have this batch in their cabinet
-		try {
-			const batchToRecall = batch; // Local constant for closure safety
-			const affectedCabinetItems = await CabinetItem.find({
-				batchId: batchToRecall._id,
-				isUserAdded: false // Only for verified batches
-			});
-
-			if (affectedCabinetItems.length > 0) {
-				const notifications = affectedCabinetItems.map(item => ({
-					user: item.userId.toString(),
-					type: 'batch_recall' as const,
-					title: 'Safety Recall Alert',
-					message: `The product "${item.name}" (Batch: ${item.batchNumber}) has been recalled by the manufacturer for safety reasons. Please discontinue use immediately and contact your pharmacy.`,
-					link: `/customer/cabinet/${item._id}`,
-					metadata: {
-						batchId: batchToRecall._id,
-						productId: batchToRecall.product,
-						cabinetItemId: item._id,
-						medicineName: item.name,
-						batchNumber: item.batchNumber
-					}
-				}));
-
-				await sendBulkNotifications(notifications);
-			}
-		} catch (notificationError) {
-			console.error('Error creating recall notifications:', notificationError);
-		}
-
-		res.json({ message: 'Batch recalled successfully', batch });
+		return await confirmRecallState(batch, true, transactionHash, res);
 	} catch (error) {
 		console.error('Recall batch error:', error);
 		res.status(500).json({ message: 'Internal server error' });
@@ -745,42 +717,7 @@ export const restoreBatch = async (req: Request, res: Response) => {
 			return res.status(403).json({ message: 'Not authorized to restore this batch' });
 		}
 
-		// Update backend state and link to the new transaction hash via forced sync
-		// [FIX-007] Invalidate cache for real-time consistency on status change
-		blockchainCache.del(`bc_${batch.batchSalt}`);
-		await syncBatchWithBlockchain(batch, transactionHash);
-
-		// Notify users who have this batch in their cabinet that it's restored
-		try {
-			const batchToRestore = batch;
-			const affectedCabinetItems = await CabinetItem.find({
-				batchId: batchToRestore._id,
-				isUserAdded: false
-			});
-
-			if (affectedCabinetItems.length > 0) {
-				const notifications = affectedCabinetItems.map(item => ({
-					user: item.userId.toString(),
-					type: 'batch_restored' as const,
-					title: 'Medicine Safety Update',
-					message: `The product "${item.name}" (Batch: ${item.batchNumber}) has been restored. The manufacturer has resolved the previous safety concerns.`,
-					link: `/customer/cabinet/${item._id}`,
-					metadata: {
-						batchId: batchToRestore._id,
-						productId: batchToRestore.product,
-						cabinetItemId: item._id,
-						medicineName: item.name,
-						batchNumber: item.batchNumber
-					}
-				}));
-
-				await sendBulkNotifications(notifications);
-			}
-		} catch (notificationError) {
-			console.error('Error creating restore notifications:', notificationError);
-		}
-
-		res.json({ message: 'Batch restored successfully', batch });
+		return await confirmRecallState(batch, false, transactionHash, res);
 	} catch (error) {
 		console.error('Restore batch error:', error);
 		res.status(500).json({ message: 'Internal server error' });
@@ -818,12 +755,19 @@ export const getBatchPDF = async (req: Request, res: Response) => {
 			labelPadding: productSettings.labelPadding || 5
 		};
 
+		const parts = Math.max(1, Math.ceil(batch.quantity / pdfService.MAX_LABELS_PER_PDF));
+		const part = parseInt(req.query.part as string) || 1;
+		if (part < 1 || part > parts) {
+			return res.status(400).json({ message: `part must be between 1 and ${parts}` });
+		}
+		const suffix = parts > 1 ? `-part-${part}-of-${parts}` : '';
+
 		// Set response headers for PDF download
 		res.setHeader('Content-Type', 'application/pdf');
-		res.setHeader('Content-Disposition', `attachment; filename=batch-${batch.batchNumber}-labels.pdf`);
+		res.setHeader('Content-Disposition', `attachment; filename=batch-${batch.batchNumber}-labels${suffix}.pdf`);
 
 		// Generate and stream directly to response
-		await pdfService.generateBatchPDF(batch, settings, res);
+		await pdfService.generateBatchPDF(batch, settings, res, part);
 	} catch (error) {
 		console.error('Generate PDF error:', error);
 		res.status(500).json({ message: 'Internal server error' });

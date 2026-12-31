@@ -14,6 +14,11 @@ export interface IRefreshToken extends Document {
 	expiresAt: Date;
 	deviceInfo: IDeviceInfo;
 	isActive: boolean;
+	/** Access tokens issued to this session that may still be valid. */
+	accessTokens: { token: string; expiresAt: Date }[];
+	/** The token just rotated out, still honoured for a moment for parallel refreshes. */
+	previousToken?: string | null;
+	previousTokenValidUntil?: Date | null;
 	lastUsed: Date;
 	createdAt: Date;
 	updatedAt: Date;
@@ -41,6 +46,9 @@ const refreshTokenSchema = new Schema<IRefreshToken>(
 			type: Boolean,
 			default: true,
 		},
+		accessTokens: [{ _id: false, token: String, expiresAt: Date }],
+		previousToken: { type: String, default: null, index: true },
+		previousTokenValidUntil: { type: Date, default: null },
 		lastUsed: {
 			type: Date,
 			default: Date.now,

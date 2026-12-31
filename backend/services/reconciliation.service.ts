@@ -1,6 +1,6 @@
 import Batch from '../models/batch.model.js';
 import Product from '../models/product.model.js';
-import { getOnChainBatch } from './blockchain.service.js';
+import { isAnchored } from './blockchain.service.js';
 
 /**
  * Reconciliation Service
@@ -21,29 +21,23 @@ export const reconcilePendingBatches = async () => {
 		const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 		const pendingBatches = await Batch.find({
 			status: 'pending',
+			// Drafts without a salt were never submitted to the blockchain
+			batchSalt: { $exists: true, $ne: null },
 			createdAt: { $lt: oneHourAgo }
 		});
 
 		console.log(`[Reconciliation] Found ${pendingBatches.length} pending batches to verify.`);
 
+		// A batch that is not on-chain stays pending: the user may still submit it,
+		// and an unreachable node looks the same as a missing batch.
 		for (const batch of pendingBatches) {
-			const onChain = await getOnChainBatch(batch.batchSalt);
-			
-			if (onChain && onChain.exists) {
+			if (await isAnchored(batch)) {
 				console.log(`[Reconciliation] Found batch ${batch.batchNumber} on-chain. Finalizing...`);
 				batch.status = 'completed';
 				batch.isOnBlockchain = true;
 				// blockchainHash might still be missing if we didn't capture it from the event,
 				// but the batch is now officially active in our system.
 				await batch.save();
-			} else {
-				// If it's been pending for more than 24 hours and still not on-chain, mark as failed
-				const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-				if (batch.createdAt < oneDayAgo) {
-					console.warn(`[Reconciliation] Batch ${batch.batchNumber} stale for >24h. Marking as failed.`);
-					batch.status = 'failed';
-					await batch.save();
-				}
 			}
 		}
 	} catch (error) {

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import transporter from '../config/nodemailer.config.js';
-import { FRONTEND_URL, EMAIL_FROM } from '../config/config.js';
+import { FRONTEND_URL, EMAIL_FROM, OTP_EXPIRY_MINUTES, VERIFICATION_TOKEN_EXPIRY_HOURS } from '../config/config.js';
 
 export const generateOTP = (): string => {
 	return crypto.randomInt(100000, 999999).toString();
@@ -9,6 +9,19 @@ export const generateOTP = (): string => {
 export const generateVerificationToken = (): string => {
 	return crypto.randomBytes(32).toString('hex');
 };
+
+/** Fresh code and link for a user, as the fields stored on the user record. */
+export const newVerificationCodes = () => ({
+	emailVerificationOtp: generateOTP(),
+	emailVerificationOtpExpiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000),
+	emailVerificationToken: generateVerificationToken(),
+	emailVerificationExpiresAt: new Date(Date.now() + VERIFICATION_TOKEN_EXPIRY_HOURS * 60 * 60 * 1000),
+});
+
+/** User-supplied values go into HTML, so none of them may carry markup. */
+export const escapeHtml = (value: unknown): string =>
+	String(value ?? '').replace(/[&<>"']/g, ch =>
+		({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
 const wrapTemplate = (title: string, content: string, role: 'customer' | 'manufacturer' | 'common' = 'common') => {
 	const dashboardLink = role === 'customer' ? `${FRONTEND_URL}/customer/cabinet` : role === 'manufacturer' ? `${FRONTEND_URL}/manufacturer/analytics` : FRONTEND_URL;
@@ -101,7 +114,7 @@ export const sendEmailVerification = async (
 	const verificationUrl = `${FRONTEND_URL}/verify-email?token=${token}`;
 
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, please verify your email address to complete your registration.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, please verify your email address to complete your registration.</p>
 		
 		<div class="card card-blue">
 			<div class="label label-blue">Verification Code</div>
@@ -128,6 +141,8 @@ export const sendEmailVerification = async (
 		return true;
 	} catch (error) {
 		console.error('Error sending verification email:', error);
+		// Codes and links sign people in, so they stay out of production logs
+		if (process.env.NODE_ENV === 'production') return false;
 		console.log('---------------------------------------------------------');
 		console.log(`[LOCAL DEV FALLBACK] Verification for: ${email}`);
 		console.log(`OTP: ${otp}`);
@@ -143,7 +158,7 @@ export const sendPasswordResetOTP = async (
 	name: string,
 ): Promise<boolean> => {
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, use the secure code below to reset your password. If you didn't request this change, you can safely ignore this email.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, use the secure code below to reset your password. If you didn't request this change, you can safely ignore this email.</p>
 		
 		<div class="card card-blue">
 			<div class="label label-blue">Secure Reset Code</div>
@@ -174,10 +189,10 @@ export const sendEmployeeInvitation = async (
 	companyName: string,
 ): Promise<boolean> => {
 	const content = `
-		<p class="text">You've been invited to join <strong>${companyName}</strong> on ChainTrust.</p>
+		<p class="text">You've been invited to join <strong>${escapeHtml(companyName)}</strong> on ChainTrust.</p>
 		
 		<div class="btn-wrapper">
-			<a href="${inviteLink}" class="btn">Accept Invitation</a>
+			<a href="${escapeHtml(inviteLink)}" class="btn">Accept Invitation</a>
 		</div>
 
 		<div class="divider"></div>
@@ -189,7 +204,7 @@ export const sendEmployeeInvitation = async (
 		</div>
 
 		<p class="text" style="font-size: 13px; color: #71717a;">Or copy and paste this link into your browser:</p>
-		<div class="monospace">${inviteLink}</div>
+		<div class="monospace">${escapeHtml(inviteLink)}</div>
 	`;
 
 	const mailOptions = {
@@ -221,13 +236,13 @@ export const sendExpiryAlert = async (
 		
 		<div class="card">
 			<div class="label">Medicine Name</div>
-			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${medicineName}</div>
+			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${escapeHtml(medicineName)}</div>
 			
 			<div class="divider"></div>
 			
 			<div class="label">Expiry Status</div>
 			<div class="highlight-date">${daysLeft === 0 ? 'Expires Today' : `Expires in ${daysLeft} days`}</div>
-			<p class="text" style="font-size: 13px; margin-top: 8px;">Date: ${expiryDate}</p>
+			<p class="text" style="font-size: 13px; margin-top: 8px;">Date: ${escapeHtml(expiryDate)}</p>
 		</div>
 
 		<div class="btn-wrapper">
@@ -260,15 +275,15 @@ export const sendDoseReminder = async (
 	medicineId?: string,
 ): Promise<boolean> => {
 	const medicineUrl = medicineId ? `${FRONTEND_URL}/customer/cabinet/${medicineId}` : `${FRONTEND_URL}/customer/cabinet`;
-	const mealText = mealContext ? `<p class="label label-blue">${mealContext.replace('_', ' ')}</p>` : '';
+	const mealText = mealContext ? `<p class="label label-blue">${escapeHtml(mealContext.replace('_', ' '))}</p>` : '';
 	const unitText = unit ? ` ${unit}` : '';
 	const content = `
 		<p class="text">It's time to take your scheduled dose.</p>
 		
 		<div class="card card-blue">
 			<div class="label label-blue">Now Taking</div>
-			<div class="otp" style="font-size: 32px; color: #1d4ed8; letter-spacing: -0.02em;">${medicineName}</div>
-			${dosage ? `<p class="text" style="font-size: 18px; font-weight: 600; margin: 12px 0 0 0;">Dosage: ${dosage}${unitText}</p>` : ''}
+			<div class="otp" style="font-size: 32px; color: #1d4ed8; letter-spacing: -0.02em;">${escapeHtml(medicineName)}</div>
+			${dosage ? `<p class="text" style="font-size: 18px; font-weight: 600; margin: 12px 0 0 0;">Dosage: ${dosage}${escapeHtml(unitText)}</p>` : ''}
 			${mealText}
 		</div>
 
@@ -304,14 +319,14 @@ export const sendMissedDoseAlert = async (
 ): Promise<boolean> => {
 	const medicineUrl = medicineId ? `${FRONTEND_URL}/customer/cabinet/${medicineId}` : `${FRONTEND_URL}/customer/cabinet`;
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, you missed your scheduled medicine intake.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, you missed your scheduled medicine intake.</p>
 		
 		<div class="card" style="background-color: #fffbeb; border-color: #fcd34d;">
 			<div class="label" style="color: #b45309;">Missed Dose Alert</div>
-			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${medicineName}</div>
+			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${escapeHtml(medicineName)}</div>
 			
 			<div class="divider"></div>
-			<p class="text" style="font-size: 14px; margin-top: 8px;">Scheduled Time: <strong>${timeString}</strong></p>
+			<p class="text" style="font-size: 14px; margin-top: 8px;">Scheduled Time: <strong>${escapeHtml(timeString)}</strong></p>
 		</div>
 
 		<p class="text">You can still record it as late if you take it now. Please consult your healthcare provider if you have questions about missed doses.</p>
@@ -346,12 +361,12 @@ export const sendBatchRecallAlert = async (
 ): Promise<boolean> => {
 	const medicineUrl = medicineId ? `${FRONTEND_URL}/customer/cabinet/${medicineId}` : `${FRONTEND_URL}/customer/cabinet`;
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, this is an urgent safety notification.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, this is an urgent safety notification.</p>
 		
 		<div class="card" style="border-color: #ef4444; background-color: #fef2f2;">
 			<div class="label" style="color: #ef4444;">Safety Recall Alert</div>
-			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${medicineName}</div>
-			<p class="text" style="margin-top: 8px;">Batch: <strong>${batchNumber}</strong></p>
+			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${escapeHtml(medicineName)}</div>
+			<p class="text" style="margin-top: 8px;">Batch: <strong>${escapeHtml(batchNumber)}</strong></p>
 			
 			<div class="divider"></div>
 			<p class="text" style="color: #b91c1c; font-weight: 600;">Please discontinue use immediately.</p>
@@ -389,12 +404,12 @@ export const sendBatchRestoredAlert = async (
 ): Promise<boolean> => {
 	const medicineUrl = medicineId ? `${FRONTEND_URL}/customer/cabinet/${medicineId}` : `${FRONTEND_URL}/customer/cabinet`;
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, we have a safety update regarding your medication.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, we have a safety update regarding your medication.</p>
 		
 		<div class="card card-blue">
 			<div class="label label-blue">Safety Update: Restored</div>
-			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${medicineName}</div>
-			<p class="text" style="margin-top: 8px;">Batch: <strong>${batchNumber}</strong></p>
+			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${escapeHtml(medicineName)}</div>
+			<p class="text" style="margin-top: 8px;">Batch: <strong>${escapeHtml(batchNumber)}</strong></p>
 			
 			<div class="divider"></div>
 			<p class="text" style="color: #059669; font-weight: 600;">Status: Safe to Use</p>
@@ -432,11 +447,11 @@ export const sendLowStockAlert = async (
 ): Promise<boolean> => {
 	const medicineUrl = medicineId ? `${FRONTEND_URL}/customer/cabinet/${medicineId}` : `${FRONTEND_URL}/customer/cabinet`;
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, your medication supply is running low.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, your medication supply is running low.</p>
 		
 		<div class="card" style="background-color: #fffbeb; border-color: #fcd34d;">
 			<div class="label" style="color: #b45309;">Low Stock Warning</div>
-			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${medicineName}</div>
+			<div class="otp" style="font-size: 24px; color: #18181b; letter-spacing: normal;">${escapeHtml(medicineName)}</div>
 			
 			<div class="divider"></div>
 			<div class="highlight-date" style="color: #d97706;">${currentQuantity} Remaining</div>
@@ -475,16 +490,16 @@ export const sendSuspiciousScanAlert = async (
 ): Promise<boolean> => {
 	const analyticsUrl = batchId ? `${FRONTEND_URL}/manufacturer/batches/${batchId}` : `${FRONTEND_URL}/manufacturer/analytics`;
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, a potential security incident has been flagged.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, a potential security incident has been flagged.</p>
 		
 		<div class="card" style="border-color: #ef4444; background-color: #fef2f2;">
 			<div class="label" style="color: #ef4444;">Suspicious Activity Detected</div>
-			<div class="otp" style="font-size: 20px; color: #18181b; letter-spacing: normal;">${productName}</div>
-			<p class="text" style="font-size: 13px; margin-top: 4px;">Batch: ${batchNumber}</p>
+			<div class="otp" style="font-size: 20px; color: #18181b; letter-spacing: normal;">${escapeHtml(productName)}</div>
+			<p class="text" style="font-size: 13px; margin-top: 4px;">Batch: ${escapeHtml(batchNumber)}</p>
 			
 			<div class="divider"></div>
 			<p class="label">Primary Flag</p>
-			<p class="text" style="color: #b91c1c; font-weight: 600; margin-bottom: 0;">${reason}</p>
+			<p class="text" style="color: #b91c1c; font-weight: 600; margin-bottom: 0;">${escapeHtml(reason)}</p>
 		</div>
 
 		<p class="text">A scan for one of your products was flagged as high-risk. Please review the scan analytics to determine if further action is required.</p>
@@ -519,7 +534,7 @@ export const sendScanMilestoneAlert = async (
 ): Promise<boolean> => {
 	const batchUrl = batchId ? `${FRONTEND_URL}/manufacturer/batches/${batchId}` : `${FRONTEND_URL}/manufacturer/batches`;
 	const content = `
-		<p class="text">Congratulations <strong>${name}</strong>! Your batch has reached a new engagement milestone.</p>
+		<p class="text">Congratulations <strong>${escapeHtml(name)}</strong>! Your batch has reached a new engagement milestone.</p>
 		
 		<div class="card card-blue">
 			<div class="label label-blue">Adoption Milestone</div>
@@ -527,7 +542,7 @@ export const sendScanMilestoneAlert = async (
 			<p class="label" style="margin-top: 8px;">Total Verified Scans</p>
 			
 			<div class="divider"></div>
-			<p class="text" style="font-size: 14px; margin-bottom: 0;">Batch: <strong>${batchNumber}</strong></p>
+			<p class="text" style="font-size: 14px; margin-bottom: 0;">Batch: <strong>${escapeHtml(batchNumber)}</strong></p>
 		</div>
 
 		<p class="text">Your product is successfully reaching consumers. This milestone indicates growing trust and active verification in the field.</p>
@@ -560,13 +575,13 @@ export const sendSystemNotification = async (
 	message: string,
 ): Promise<boolean> => {
 	const content = `
-		<p class="text">Hello <strong>${name}</strong>, you have a new system update from ChainTrust.</p>
+		<p class="text">Hello <strong>${escapeHtml(name)}</strong>, you have a new system update from ChainTrust.</p>
 		
 		<div class="card">
 			<div class="label">Message Summary</div>
-			<p class="text" style="font-weight: 600; margin-bottom: 12px;">${subject}</p>
+			<p class="text" style="font-weight: 600; margin-bottom: 12px;">${escapeHtml(subject)}</p>
 			<div class="divider"></div>
-			<p class="text" style="font-size: 14px; text-align: left; margin-bottom: 0;">${message}</p>
+			<p class="text" style="font-size: 14px; text-align: left; margin-bottom: 0;">${escapeHtml(message)}</p>
 		</div>
 
 		<div class="btn-wrapper">

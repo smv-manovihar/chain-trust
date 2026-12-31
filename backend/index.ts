@@ -3,7 +3,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { rateLimit } from 'express-rate-limit';
 
-import { PORT, FRONTEND_URL } from './config/config.js';
+import { PORT, FRONTEND_URL, TRUST_PROXY } from './config/config.js';
 import { connectDB, getDBStatus } from './database/db.js';
 
 import companyRouter from './routers/company.router.js';
@@ -22,8 +22,8 @@ import { initS3 } from './services/s3.service.js';
 // Initialize Express
 const app = express();
 
-// Trust proxy for rate limiting behind reverse proxies
-app.set('trust proxy', 1);
+// req.ip drives rate limiting and scan analytics
+app.set('trust proxy', TRUST_PROXY);
 
 // CORS
 app.use(

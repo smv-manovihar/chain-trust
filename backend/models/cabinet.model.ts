@@ -1,5 +1,6 @@
 import { Schema, model, Document, Types } from 'mongoose';
 import { deleteFile } from '../services/s3.service.js';
+import { ownUploadKey } from '../utils/upload-key.util.js';
 
 export interface IReminderTime {
 	time: Date; // Stored as UTC literal
@@ -123,6 +124,10 @@ const cabinetItemSchema = new Schema<ICabinetItem>(
 				email: { type: Boolean },
 				leadTimeMinutes: { type: Number },
 			},
+			missed_dose: {
+				inApp: { type: Boolean },
+				email: { type: Boolean },
+			},
 		},
 		lastDoseTaken: { type: Date },
 		status: {
@@ -143,6 +148,8 @@ const cabinetItemSchema = new Schema<ICabinetItem>(
 cabinetItemSchema.post('findOneAndDelete', async function (doc) {
 	if (doc && doc.images && doc.images.length > 0) {
 		for (const imageUrl of doc.images) {
+			// Saved verified medicines point at the manufacturer's product images
+			if (!ownUploadKey(imageUrl, doc.userId)) continue;
 			try {
 				await deleteFile(imageUrl);
 			} catch (error) {

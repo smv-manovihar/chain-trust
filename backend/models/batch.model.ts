@@ -21,6 +21,7 @@ export interface IBatch extends Document {
 	blockchainHash: string;
 	isOnBlockchain: boolean;
 	isRecalled: boolean;
+	recallCheckPending?: boolean; // A recall or restore the server has not confirmed on-chain yet
 	createdBy: Types.ObjectId;
 	createdAt: Date;
 	updatedAt: Date;
@@ -107,6 +108,10 @@ const batchSchema = new Schema<IBatch>(
 			default: false,
 		},
 		isRecalled: {
+			type: Boolean,
+			default: false,
+		},
+		recallCheckPending: {
 			type: Boolean,
 			default: false,
 		},

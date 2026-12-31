@@ -3,7 +3,16 @@ import jwt from 'jsonwebtoken';
 import User from '../models/user.model.js';
 import RevokedToken from '../models/revoked-token.model.js';
 import { JWT_SECRET, INTERNAL_API_KEY } from '../config/config.js';
-import { extractToken } from '../helpers/auth.helpers.js';
+import { extractToken, sessionCookieOptions } from '../helpers/auth.helpers.js';
+
+/** Verifies signature, expiry and type. Refresh tokens are not accepted. */
+const verifyAccessToken = (token: string): { id: string } => {
+	const decoded = jwt.verify(token, JWT_SECRET) as { id: string; type?: string };
+	if (decoded.type !== 'access') {
+		throw new jwt.JsonWebTokenError('Not an access token');
+	}
+	return decoded;
+};
 
 export const authenticateJWT = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
 	try {
@@ -27,7 +36,7 @@ export const authenticateJWT = async (req: Request, res: Response, next: NextFun
 			return;
 		}
 
-		const decoded = jwt.verify(token, JWT_SECRET) as { id: string };
+		const decoded = verifyAccessToken(token);
 		const user = await User.findById(decoded.id).select('-password');
 
 		if (!user || !user.isActive) {
@@ -42,13 +51,7 @@ export const authenticateJWT = async (req: Request, res: Response, next: NextFun
 		(req as any).userId = user._id.toString();
 		next();
 	} catch (error: any) {
-		const cookieOptions = {
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: (process.env.NODE_ENV === 'production' ? 'strict' : 'lax') as 'strict' | 'lax',
-		};
-
-		res.clearCookie('accessToken', cookieOptions);
+		res.clearCookie('accessToken', sessionCookieOptions());
 
 		if (error.name === 'TokenExpiredError') {
 			res.status(401).json({
@@ -78,8 +81,8 @@ export const authenticateJWTOptional = async (req: Request, _res: Response, next
 	try {
 		const token = extractToken(req);
 
-		if (token) {
-			const decoded = jwt.verify(token, JWT_SECRET, { ignoreExpiration: true }) as { id: string };
+		if (token && !(await RevokedToken.findOne({ token }))) {
+			const decoded = verifyAccessToken(token);
 			const user = await User.findById(decoded.id).select('-password');
 
 			if (user && user.isActive) {
@@ -104,6 +107,20 @@ export const authenticateOrInternal = async (req: Request, res: Response, next: 
 	await authenticateJWT(req, res, next);
 };
 
+/** Blocks changes until the account's email address is verified. Reading stays open. */
+export const requireVerifiedEmail = (req: Request, res: Response, next: NextFunction): void => {
+	const user = (req as any).user;
+	// No user means an internal service call, which has its own check
+	if (!user || req.method === 'GET' || user.isEmailVerified) {
+		next();
+		return;
+	}
+	res.status(403).json({
+		code: 'EMAIL_NOT_VERIFIED',
+		message: 'Verify your email address to do this.',
+	});
+};
+
 export const checkRole = (roles: string[]) => {
 	return (req: Request, res: Response, next: NextFunction): void => {
 		const user = (req as any).user;
@@ -125,27 +142,4 @@ export const checkRole = (roles: string[]) => {
 		
 		next();
 	};
-};
-
-/**
- * Middleware to check if the user account has been approved by an administrator.
- * Gating FIX-007.
- */
-export const checkApproval = (req: Request, res: Response, next: NextFunction): void => {
-	const user = (req as any).user;
-	
-	if (!user) {
-		res.status(401).json({ message: 'Authentication required' });
-		return;
-	}
-
-	if (!user.isApprovedByAdmin) {
-		res.status(403).json({
-			code: 'PENDING_APPROVAL',
-			message: 'Your account is pending administrator approval. Please contact support.'
-		});
-		return;
-	}
-
-	next();
 };

@@ -19,3 +19,7 @@ export const getUserByEmail = async (email: string): Promise<IUser | null> => {
 		return null;
 	}
 };
+
+/** Employees work in the manufacturer portal. */
+export const dashboardPath = (role: string): string =>
+	role === 'customer' ? '/customer' : '/manufacturer';

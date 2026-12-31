@@ -1,12 +1,10 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { hash, compare } from 'bcrypt';
+import { isValidObjectId } from 'mongoose';
 import User, { IUser } from '../models/user.model.js';
 import Company from '../models/company.model.js';
 import RefreshToken from '../models/refresh-token.model.js';
-import CabinetItem from '../models/cabinet.model.js';
-import Product from '../models/product.model.js';
-import Batch from '../models/batch.model.js';
 import RevokedToken from '../models/revoked-token.model.js';
 import {
 	FRONTEND_URL,
@@ -18,7 +16,10 @@ import {
 	generateAccessAndRefreshTokens,
 	attachTokens,
 	extractRefreshToken,
-	shouldExtendRefreshWindow,
+	revokeSessions,
+	bySessionToken,
+	sessionCookieOptions,
+	SESSION_ENDED,
 } from '../helpers/auth.helpers.js';
 import { getUserByEmail } from '../utils/user.utils.js';
 import {
@@ -29,6 +30,11 @@ import {
 } from '../utils/email.utils.js';
 
 import { OAuth2Client } from 'google-auth-library';
+import { randomBytes, timingSafeEqual } from 'crypto';
+import { deleteUserData } from '../services/account.service.js';
+import { dashboardPath } from '../utils/user.utils.js';
+import { safeReturnPath } from '../utils/return-path.util.js';
+import { claimCompanyDomain, isDomainTaken } from '../services/company.service.js';
 
 interface GoogleUserInfo {
 	email: string;
@@ -53,7 +59,7 @@ interface PublicUser {
 	providerId?: string | null;
 }
 
-const publicUser = (u: IUser): PublicUser => ({
+export const publicUser = (u: IUser): PublicUser => ({
 	id: u._id.toString(),
 	email: u.email,
 	name: u.name,
@@ -69,6 +75,10 @@ const publicUser = (u: IUser): PublicUser => ({
 });
 
 // Google OAuth (server-side redirect flow)
+const sameValue = (a: unknown, b: unknown): boolean =>
+	typeof a === 'string' && typeof b === 'string' && a.length > 0 &&
+	a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
 export const googleAuth = async (req: Request, res: Response): Promise<void> => {
 	try {
 		const { returnTo } = req.query;
@@ -83,11 +93,21 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
 			'https://www.googleapis.com/auth/userinfo.email',
 		];
 
+		const state = randomBytes(16).toString('hex');
+		res.cookie('oauthState', state, { ...sessionCookieOptions(), maxAge: 10 * 60 * 1000 });
+
+		const returnPath = safeReturnPath(returnTo);
+		if (returnPath) {
+			res.cookie('oauthReturnTo', returnPath, { ...sessionCookieOptions(), maxAge: 10 * 60 * 1000 });
+		} else {
+			res.clearCookie('oauthReturnTo', sessionCookieOptions());
+		}
+
 		const url = oauth2Client.generateAuthUrl({
 			access_type: 'offline',
 			scope: scopes,
 			prompt: 'consent',
-			state: returnTo as string, // Pass returnTo as state
+			state,
 		});
 
 		res.redirect(url);
@@ -98,7 +118,17 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
 };
 
 export const googleCallback = async (req: Request, res: Response): Promise<void> => {
-	const { code } = req.query;
+	const { code, state } = req.query;
+
+	const expectedState = req.cookies?.oauthState;
+	const returnPath = safeReturnPath(req.cookies?.oauthReturnTo);
+	res.clearCookie('oauthState', sessionCookieOptions());
+	res.clearCookie('oauthReturnTo', sessionCookieOptions());
+
+	if (!sameValue(state, expectedState)) {
+		res.redirect(`${FRONTEND_URL}/login?error=invalid_state`);
+		return;
+	}
 
 	if (!code) {
 		res.redirect(`${FRONTEND_URL}/login?error=no_code`);
@@ -131,103 +161,51 @@ export const googleCallback = async (req: Request, res: Response): Promise<void>
 			throw new Error('No email provided by Google');
 		}
 
-		let user = await User.findOne({ email: userInfo.email.toLowerCase() });
-
-		const getHighResAvatar = (url: string | undefined): string | null => {
-			if (!url) return null;
-			return url.replace(/=s\d+(-c)?$/, '=s512-c');
-		};
-
-		if (user) {
-			// Update profile if Google data is more recent
-			if (userInfo.picture && user.avatar !== getHighResAvatar(userInfo.picture))
-				user.avatar = getHighResAvatar(userInfo.picture);
-			if (userInfo.name && user.name !== userInfo.name)
-				user.name = userInfo.name;
-			
-			// Always sync provider info
-			if (user.provider !== 'google') {
-				user.provider = 'google';
-				user.providerId = userInfo.sub;
-			}
-			
-			await user.save();
-		} else {
-			user = new User({
-				email: userInfo.email.toLowerCase(),
-				name: userInfo.name || 'User',
-				role: 'customer', 
-				provider: 'google',
-				providerId: userInfo.sub,
-				avatar: getHighResAvatar(userInfo.picture),
-				isEmailVerified: userInfo.email_verified === true,
-				isActive: true,
-				isApprovedByAdmin: true, // Social login is auto-approved for lower friction
-			});
-
-			await user.save();
-		}
-
-		const { accessToken, refreshToken } =
-			await generateAccessAndRefreshTokens(user._id, req);
-		attachTokens(accessToken, refreshToken, res);
-
-		// Redirect back to state (returnTo) or default dashboard
-		const redirectPath = (req.query.state as string) || (user.role === 'manufacturer' ? '/manufacturer' : '/customer');
-		res.redirect(`${FRONTEND_URL}${redirectPath.startsWith('/') ? '' : '/'}${redirectPath}`);
-	} catch (err) {
-		console.error('Google callback error:', err);
-		res.redirect(`${FRONTEND_URL}/login?error=callback_failed`);
-	}
-};
-
-// Google login with client-side token (for frontend @react-oauth/google)
-export const googleLoginWithToken = async (req: Request, res: Response): Promise<void> => {
-	const { token } = req.body;
-
-	if (!token) {
-		res.status(400).json({ message: 'Access token is required' });
-		return;
-	}
-
-	try {
-		const userInfoRes = await fetch(
-			'https://www.googleapis.com/oauth2/v3/userinfo',
-			{
-				headers: { Authorization: `Bearer ${token}` },
-			},
-		);
-
-		if (!userInfoRes.ok) {
-			throw new Error('Failed to verify Google token');
-		}
-
-		const userInfo = (await userInfoRes.json()) as GoogleUserInfo;
-
-		if (!userInfo.email) {
-			throw new Error('No email provided by Google');
+		// Linking by email is only safe when Google has proved the address
+		if (userInfo.email_verified !== true) {
+			res.redirect(`${FRONTEND_URL}/login?error=email_not_verified`);
+			return;
 		}
 
 		let user = await User.findOne({ email: userInfo.email.toLowerCase() });
 
-		const getHighResAvatar = (url: string | undefined): string | null => {
-			if (!url) return null;
-			return url.replace(/=s\d+(-c)?$/, '=s512-c');
-		};
+		const avatar = userInfo.picture?.replace(/=s\d+(-c)?$/, '=s512-c') ?? null;
 
 		if (user) {
-			// Update avatar and name if changed
-			if (userInfo.picture && user.avatar !== getHighResAvatar(userInfo.picture))
-				user.avatar = getHighResAvatar(userInfo.picture);
-			if (userInfo.name && user.name !== userInfo.name)
-				user.name = userInfo.name;
+			if (!user.isActive) {
+				res.redirect(`${FRONTEND_URL}/login?error=account_deactivated`);
+				return;
+			}
 
-			// If user exists but was registered with a different provider
+			// Nobody ever proved they own this address, or an admin chose the password
+			// for them, so whoever knows it may not be the person now signing in
+			if (!user.isEmailVerified || user.mustChangePassword) {
+				await revokeSessions({ userId: user._id });
+				user.password = null;
+				user.mustChangePassword = false;
+				user.isEmailVerified = true;
+				user.emailVerificationToken = null;
+				user.emailVerificationExpiresAt = null;
+				user.emailVerificationOtp = null;
+				user.emailVerificationOtpExpiresAt = null;
+				user.resetPasswordToken = null;
+				user.resetPasswordExpiresAt = null;
+				user.resetPasswordOtp = null;
+				user.resetPasswordOtpExpiresAt = null;
+			}
+
+			// Keep what the user chose; only fill gaps
+			user.avatar ||= avatar;
+			user.name ||= userInfo.name || 'User';
+
 			if (user.provider !== 'google') {
 				user.provider = 'google';
 				user.providerId = userInfo.sub;
 			}
+
+			const newlyVerified = user.isModified('isEmailVerified');
 			await user.save();
+			if (newlyVerified) await claimCompanyDomain(user);
 		} else {
 			user = new User({
 				email: userInfo.email.toLowerCase(),
@@ -235,29 +213,28 @@ export const googleLoginWithToken = async (req: Request, res: Response): Promise
 				role: 'customer',
 				provider: 'google',
 				providerId: userInfo.sub,
-				avatar: getHighResAvatar(userInfo.picture),
-				isEmailVerified: userInfo.email_verified === true,
+				avatar,
+				isEmailVerified: true,
 				isActive: true,
+				isApprovedByAdmin: true, // Social login is auto-approved for lower friction
 			});
+
 			await user.save();
 		}
 
-		const { accessToken, refreshToken, expiresAt } =
-			await generateAccessAndRefreshTokens(user._id, req);
-		attachTokens(accessToken, refreshToken, res);
+		attachTokens(await generateAccessAndRefreshTokens(user._id, req), res);
 
-		res.json({
-			message: 'Google login successful',
-			user: publicUser(user),
-			accessToken,
-			refreshToken,
-			sessionExpiresAt: expiresAt,
-		});
-	} catch (err: any) {
-		console.error('Google login with token error:', err);
-		res.status(401).json({ message: err.message || 'Google login failed' });
+		const redirectPath = returnPath || dashboardPath(user.role);
+		res.redirect(`${FRONTEND_URL}${redirectPath}`);
+	} catch (err) {
+		console.error('Google callback error:', err);
+		res.redirect(`${FRONTEND_URL}/login?error=callback_failed`);
 	}
 };
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const DUMMY_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8.Vhq1Fz7m0G3kP9gF0v3b0yQm1p2e';
 
 export const loginUser = async (req: Request, res: Response): Promise<void> => {
 	const { email, password } = req.body;
@@ -269,8 +246,12 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
 
 	try {
 		const user = await getUserByEmail(email);
-		if (!user) {
-			res.status(404).json({ message: 'User not found' });
+		// One answer for unknown email, wrong password and Google-only accounts,
+		// so the response does not reveal which emails are registered
+		// Compare even without a match, so response time does not reveal it either
+		const passwordMatches = await compare(password, user?.password || DUMMY_HASH);
+		if (!user?.password || !passwordMatches) {
+			res.status(401).json({ message: 'Invalid email or password. If you signed up with Google, use Continue with Google.' });
 			return;
 		}
 
@@ -279,21 +260,9 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
 			return;
 		}
 
-		if (!user.password) {
-			res.status(400).json({ message: 'Please login with Google' });
-			return;
-		}
-
-		const ok = await compare(password, user.password);
-		if (!ok) {
-			res.status(401).json({ message: 'Incorrect password' });
-			return;
-		}
-
-		const { accessToken, refreshToken, expiresAt } =
-			await generateAccessAndRefreshTokens(user._id, req);
-
-		attachTokens(accessToken, refreshToken, res);
+		const tokens = await generateAccessAndRefreshTokens(user._id, req);
+		const { accessToken, refreshToken, expiresAt } = tokens;
+		attachTokens(tokens, res);
 
 		res.json({
 			message: 'Login successful',
@@ -301,7 +270,7 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
 			accessToken,
 			refreshToken,
 			sessionExpiresAt: expiresAt,
-			redirectUrl: user.role === 'manufacturer' ? '/manufacturer' : '/customer',
+			redirectUrl: dashboardPath(user.role),
 		});
 	} catch (err) {
 		console.error('Login error:', err);
@@ -317,8 +286,7 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 		return;
 	}
 
-	const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-	if (!emailRegex.test(email)) {
+	if (!EMAIL_REGEX.test(email)) {
 		res.status(400).json({ message: 'Invalid email format' });
 		return;
 	}
@@ -339,6 +307,11 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 
 		if (exists) {
 			res.status(400).json({ message: 'Email already exists' });
+			return;
+		}
+
+		if (role === 'manufacturer' && (await isDomainTaken(email))) {
+			res.status(400).json({ message: 'A company account already exists for this email domain. Ask its admin to invite you.' });
 			return;
 		}
 
@@ -378,14 +351,18 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 		await newUser.save();
 
 		if (role === 'manufacturer') {
-			const emailDomain = email.split('@')[1];
 			const newCompany = new Company({
-				name: companyName || emailDomain,
-				domain: emailDomain,
+				name: companyName || email.split('@')[1],
+				domain: String(newUser._id), // Claims the mail domain once the address is verified
 				industryRegistration: industry_registration,
 				adminId: newUser._id,
 			});
-			await newCompany.save();
+			try {
+				await newCompany.save();
+			} catch (companyError) {
+				await User.findByIdAndDelete(newUser._id);
+				throw companyError;
+			}
 			
 			newUser.companyId = newCompany._id;
 			await newUser.save();
@@ -398,10 +375,9 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 			newUser.name,
 		);
 
-		const { accessToken, refreshToken, expiresAt } =
-			await generateAccessAndRefreshTokens(newUser._id, req);
-
-		attachTokens(accessToken, refreshToken, res);
+		const tokens = await generateAccessAndRefreshTokens(newUser._id, req);
+		const { accessToken, refreshToken, expiresAt } = tokens;
+		attachTokens(tokens, res);
 
 		res.status(201).json({
 			message: 'Registration successful. Please check your email for verification.',
@@ -413,7 +389,7 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
 				emailSent,
 				message: 'Verification email sent with both OTP and link methods.',
 			},
-			redirectUrl: newUser.role === 'manufacturer' ? '/manufacturer' : '/customer',
+			redirectUrl: dashboardPath(newUser.role),
 		});
 	} catch (err) {
 		console.error('Registration error:', err);
@@ -434,7 +410,7 @@ export const refreshAccessToken = async (req: Request, res: Response): Promise<v
 
 	try {
 		const refreshTokenRecord = await RefreshToken.findOne({
-			token: incomingRefreshToken,
+			...bySessionToken(incomingRefreshToken),
 			isActive: true,
 			expiresAt: { $gt: new Date() },
 		}).populate('userId');
@@ -447,9 +423,17 @@ export const refreshAccessToken = async (req: Request, res: Response): Promise<v
 			return;
 		}
 
-		const decodedToken = jwt.verify(incomingRefreshToken, JWT_SECRET) as { id: string };
+		const decodedToken = jwt.verify(incomingRefreshToken, JWT_SECRET) as { id: string; type?: string };
 
-		if (decodedToken.id !== (refreshTokenRecord.userId as any)._id.toString()) {
+		if (decodedToken.type !== 'refresh') {
+			res.status(401).json({
+				code: 'INVALID_REFRESH_TOKEN',
+				message: 'Invalid or expired refresh token',
+			});
+			return;
+		}
+
+		if (decodedToken.id !== (refreshTokenRecord.userId as any)?._id.toString()) {
 			res.status(401).json({
 				code: 'TOKEN_MISMATCH',
 				message: 'Token user mismatch',
@@ -466,36 +450,31 @@ export const refreshAccessToken = async (req: Request, res: Response): Promise<v
 			return;
 		}
 
-		const extendWindow = shouldExtendRefreshWindow(refreshTokenRecord);
-
-		const { accessToken, refreshToken, expiresAt } =
-			await generateAccessAndRefreshTokens(
-				populatedUser._id,
-				req,
-				extendWindow,
-				refreshTokenRecord._id,
-			);
-
-		attachTokens(accessToken, refreshToken, res);
+		const tokens = await generateAccessAndRefreshTokens(
+			populatedUser._id,
+			req,
+			{ id: refreshTokenRecord._id, token: incomingRefreshToken },
+		);
+		const { accessToken, refreshToken, expiresAt } = tokens;
+		attachTokens(tokens, res);
 
 		res.json({
-			message: extendWindow
-				? 'Access token refreshed and session extended'
-				: 'Access token refreshed',
+			message: 'Access token refreshed',
 			accessToken,
 			refreshToken,
 			sessionExpiresAt: expiresAt,
 			user: publicUser(populatedUser),
 		});
-	} catch (error) {
+	} catch (error: any) {
 		console.error('Refresh token error:', error);
 
-		const cookieOptions = {
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: (process.env.NODE_ENV === 'production' ? 'strict' : 'lax') as 'strict' | 'lax',
-		};
-		res.clearCookie('refreshToken', cookieOptions);
+		// A database problem says nothing about the session, so it must not end it
+		if (!(error instanceof jwt.JsonWebTokenError) && error?.message !== SESSION_ENDED) {
+			res.status(500).json({ message: 'Server error' });
+			return;
+		}
+
+		res.clearCookie('refreshToken', sessionCookieOptions());
 
 		res.status(401).json({
 			code: 'REFRESH_TOKEN_EXPIRED',
@@ -519,32 +498,34 @@ export const verifyUser = async (req: Request, res: Response): Promise<void> => 
 	}
 };
 
+/**
+ * Public: an expired access token must not leave the session alive or the
+ * cookies in place. Holding a token is enough to revoke it.
+ */
 export const logoutUser = async (req: Request, res: Response): Promise<void> => {
 	try {
 		const refreshToken = extractRefreshToken(req);
-
 		if (refreshToken) {
-			await RefreshToken.findOneAndUpdate(
-				{ token: refreshToken, userId: (req as any).user.id },
-				{ isActive: false },
-			);
+			await revokeSessions(bySessionToken(refreshToken));
 		}
-
-		const cookieOptions = {
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: (process.env.NODE_ENV === 'production' ? 'strict' : 'lax') as 'strict' | 'lax',
-		};
 
 		const accessToken = extractToken(req);
 		if (accessToken) {
-			const decoded = jwt.decode(accessToken) as { exp: number };
-			const expiresAt = decoded?.exp ? new Date(decoded.exp * 1000) : new Date(Date.now() + 24 * 60 * 60 * 1000);
-			await RevokedToken.create({ token: accessToken, expiresAt });
+			let expiresAt: Date | null = null;
+			try {
+				const decoded = jwt.verify(accessToken, JWT_SECRET) as { exp: number };
+				expiresAt = new Date(decoded.exp * 1000);
+			} catch {
+				// Expired or forged: nothing left to revoke
+			}
+			if (expiresAt) {
+				await revokeSessions({ 'accessTokens.token': accessToken });
+				await RevokedToken.create({ token: accessToken, expiresAt });
+			}
 		}
 
-		res.clearCookie('accessToken', cookieOptions);
-		res.clearCookie('refreshToken', cookieOptions);
+		res.clearCookie('accessToken', sessionCookieOptions());
+		res.clearCookie('refreshToken', sessionCookieOptions());
 		res.setHeader('Authorization', '');
 
 		res.json({ message: 'Logout successful' });
@@ -582,16 +563,18 @@ export const getUserDevices = async (req: Request, res: Response): Promise<void>
 export const logoutDevice = async (req: Request, res: Response): Promise<void> => {
 	const { deviceId } = req.params;
 
-	try {
-		const result = await RefreshToken.findOneAndUpdate(
-			{
-				_id: deviceId,
-				userId: (req as any).user.id,
-			},
-			{ isActive: false },
-		);
+	if (!isValidObjectId(deviceId)) {
+		res.status(404).json({ message: 'Device not found' });
+		return;
+	}
 
-		if (!result) {
+	try {
+		const revoked = await revokeSessions({
+			_id: deviceId,
+			userId: (req as any).user.id,
+		});
+
+		if (!revoked) {
 			res.status(404).json({ message: 'Device not found' });
 			return;
 		}
@@ -605,16 +588,15 @@ export const logoutDevice = async (req: Request, res: Response): Promise<void> =
 
 export const logoutAllDevices = async (req: Request, res: Response): Promise<void> => {
 	try {
-		await RefreshToken.updateMany({ userId: (req as any).user.id }, { isActive: false });
+		await revokeSessions({ userId: (req as any).user.id });
+		const accessToken = extractToken(req);
+		if (accessToken) {
+			const decoded = jwt.decode(accessToken) as { exp: number };
+			await RevokedToken.create({ token: accessToken, expiresAt: new Date(decoded.exp * 1000) });
+		}
 
-		const cookieOptions = {
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: (process.env.NODE_ENV === 'production' ? 'strict' : 'lax') as 'strict' | 'lax',
-		};
-
-		res.clearCookie('accessToken', cookieOptions);
-		res.clearCookie('refreshToken', cookieOptions);
+		res.clearCookie('accessToken', sessionCookieOptions());
+		res.clearCookie('refreshToken', sessionCookieOptions());
 
 		res.json({ message: 'All devices logged out successfully' });
 	} catch (error) {
@@ -624,6 +606,8 @@ export const logoutAllDevices = async (req: Request, res: Response): Promise<voi
 };
 
 // Email verification
+const INVALID_CODE_MESSAGE = 'Invalid or expired code. Request a new one.';
+
 export const verifyEmailWithOTP = async (req: Request, res: Response): Promise<void> => {
 	const { email, otp } = req.body;
 
@@ -635,28 +619,13 @@ export const verifyEmailWithOTP = async (req: Request, res: Response): Promise<v
 	try {
 		const user = await User.findOne({ email: email.toLowerCase() });
 
-		if (!user) {
-			res.status(404).json({ message: 'User not found' });
+		if (!user || user.isEmailVerified || !user.emailVerificationOtp || !user.emailVerificationOtpExpiresAt) {
+			res.status(400).json({ message: INVALID_CODE_MESSAGE });
 			return;
 		}
 
-		if (user.isEmailVerified) {
-			res.status(400).json({ message: 'Email is already verified' });
-			return;
-		}
-
-		if (!user.emailVerificationOtp || !user.emailVerificationOtpExpiresAt) {
-			res.status(400).json({ message: 'No OTP found. Please request a new verification email.' });
-			return;
-		}
-
-		if (new Date() > user.emailVerificationOtpExpiresAt) {
-			res.status(400).json({ message: 'OTP has expired. Please request a new verification email.' });
-			return;
-		}
-
-		if (user.emailVerificationOtp !== otp) {
-			res.status(400).json({ message: 'Invalid OTP' });
+		if (new Date() > user.emailVerificationOtpExpiresAt || user.emailVerificationOtp !== otp) {
+			res.status(400).json({ message: INVALID_CODE_MESSAGE });
 			return;
 		}
 
@@ -667,10 +636,12 @@ export const verifyEmailWithOTP = async (req: Request, res: Response): Promise<v
 		user.emailVerificationExpiresAt = null;
 
 		await user.save();
+		await claimCompanyDomain(user);
 
 		// Refresh tokens to update session with verified status
-		const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(user._id, req);
-		attachTokens(accessToken, refreshToken, res);
+		const tokens = await generateAccessAndRefreshTokens(user._id, req);
+		const { accessToken } = tokens;
+		attachTokens(tokens, res);
 
 		res.json({
 			message: 'Email verified successfully',
@@ -714,10 +685,12 @@ export const verifyEmailWithToken = async (req: Request, res: Response): Promise
 		user.emailVerificationExpiresAt = null;
 
 		await user.save();
+		await claimCompanyDomain(user);
 
 		// Refresh tokens to update session with verified status
-		const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(user._id, req);
-		attachTokens(accessToken, refreshToken, res);
+		const tokens = await generateAccessAndRefreshTokens(user._id, req);
+		const { accessToken } = tokens;
+		attachTokens(tokens, res);
 
 		res.json({
 			message: 'Email verified successfully',
@@ -740,14 +713,14 @@ export const resendVerificationEmail = async (req: Request, res: Response): Prom
 
 	try {
 		const user = await User.findOne({ email: email.toLowerCase() });
+		// Same answer whether or not the address is registered
+		const answer = {
+			message: 'If that address has an unverified account, a new code has been sent.',
+			emailVerification: { emailSent: true },
+		};
 
-		if (!user) {
-			res.status(404).json({ message: 'User not found' });
-			return;
-		}
-
-		if (user.isEmailVerified) {
-			res.status(400).json({ message: 'Email is already verified' });
+		if (!user || user.isEmailVerified) {
+			res.json(answer);
 			return;
 		}
 
@@ -763,50 +736,14 @@ export const resendVerificationEmail = async (req: Request, res: Response): Prom
 		user.emailVerificationToken = newToken;
 		user.emailVerificationExpiresAt = tokenExpiry;
 
-		const emailSent = await sendEmailVerification(
-			user.email,
-			newOtp,
-			newToken,
-			user.name,
-		);
-
 		await user.save();
 
-		res.json({
-			message: 'Verification email sent successfully',
-			emailVerification: { emailSent },
-		});
+		// Not awaited, so response time is the same for unknown addresses
+		void sendEmailVerification(user.email, newOtp, newToken, user.name);
+
+		res.json(answer);
 	} catch (error) {
 		console.error('Resend verification email error:', error);
-		res.status(500).json({ message: 'Server error' });
-	}
-};
-
-export const checkEmailVerificationStatus = async (req: Request, res: Response): Promise<void> => {
-	const { email } = req.params;
-
-	if (!email) {
-		res.status(400).json({ message: 'Email is required' });
-		return;
-	}
-
-	try {
-		const user = await User.findOne({ email: (email as string).toLowerCase() });
-
-		if (!user) {
-			res.status(404).json({ message: 'User not found' });
-			return;
-		}
-
-		res.json({
-			isEmailVerified: user.isEmailVerified,
-			hasOtp: !!user.emailVerificationOtp,
-			hasToken: !!user.emailVerificationToken,
-			otpExpiresAt: user.emailVerificationOtpExpiresAt,
-			tokenExpiresAt: user.emailVerificationExpiresAt,
-		});
-	} catch (error) {
-		console.error('Check email verification status error:', error);
 		res.status(500).json({ message: 'Server error' });
 	}
 };
@@ -814,31 +751,28 @@ export const checkEmailVerificationStatus = async (req: Request, res: Response):
 export const setupAccount = async (req: Request, res: Response): Promise<void> => {
 	const { userId, companyId, otp, password, name, phoneNumber, address, city, postalCode, country } = req.body;
 
-	if (!userId || !companyId || !otp || !password) {
+	if ([userId, companyId, otp, password].some(value => typeof value !== 'string' || !value)) {
 		res.status(400).json({ message: 'Missing required fields' });
 		return;
 	}
 
-	try {
-		const user = await User.findById(userId);
-		if (!user) {
-			res.status(404).json({ message: 'User not found' });
-			return;
-		}
+	if (password.length < 8) {
+		res.status(400).json({ message: 'Password must be at least 8 characters long' });
+		return;
+	}
 
-		if (user.companyId?.toString() !== companyId) {
-			res.status(400).json({ message: 'Invalid company association' });
-			return;
-		}
+	try {
+		const user = isValidObjectId(userId) ? await User.findById(userId) : null;
 
 		// Verify OTP (using emailVerificationOtp fields reusing them for invite)
-		if (!user.emailVerificationOtp || user.emailVerificationOtp !== otp) {
-			res.status(400).json({ message: 'Invalid OTP' });
-			return;
-		}
-
-		if (user.emailVerificationOtpExpiresAt && new Date() > user.emailVerificationOtpExpiresAt) {
-			res.status(400).json({ message: 'OTP has expired' });
+		if (
+			!user?.isActive ||
+			user.companyId?.toString() !== companyId ||
+			!user.emailVerificationOtp ||
+			user.emailVerificationOtp !== otp ||
+			(user.emailVerificationOtpExpiresAt && new Date() > user.emailVerificationOtpExpiresAt)
+		) {
+			res.status(400).json({ message: INVALID_CODE_MESSAGE });
 			return;
 		}
 
@@ -852,7 +786,7 @@ export const setupAccount = async (req: Request, res: Response): Promise<void> =
 		user.postalCode = postalCode;
 		user.country = country;
 		
-		user.isActive = true;
+		user.mustChangePassword = false;
 		user.isEmailVerified = true;
 		user.isInvited = false; // no longer just "invited"
 		user.emailVerificationOtp = null;
@@ -860,10 +794,13 @@ export const setupAccount = async (req: Request, res: Response): Promise<void> =
 		user.invitationToken = null;
 		
 		await user.save();
+		await claimCompanyDomain(user);
+		await revokeSessions({ userId: user._id });
 
 		// Auto login
-		const { accessToken, refreshToken, expiresAt } = await generateAccessAndRefreshTokens(user._id, req);
-		attachTokens(accessToken, refreshToken, res);
+		const tokens = await generateAccessAndRefreshTokens(user._id, req);
+		const { accessToken, refreshToken, expiresAt } = tokens;
+		attachTokens(tokens, res);
 
 		res.json({
 			message: 'Account setup successful',
@@ -875,36 +812,6 @@ export const setupAccount = async (req: Request, res: Response): Promise<void> =
 
 	} catch (error) {
 		console.error('Setup account error:', error);
-		res.status(500).json({ message: 'Server error' });
-	}
-};
-
-export const updateUserRole = async (req: Request, res: Response): Promise<void> => {
-	const { role } = req.body;
-	const userId = (req as any).user.id;
-
-	const validRoles = ['customer', 'manufacturer'];
-	if (!validRoles.includes(role)) {
-		res.status(400).json({ message: 'Invalid role' });
-		return;
-	}
-
-	try {
-		const user = await User.findById(userId);
-		if (!user) {
-			res.status(404).json({ message: 'User not found' });
-			return;
-		}
-
-		user.role = role;
-		await user.save();
-
-		res.json({
-			message: 'Role updated successfully',
-			user: publicUser(user),
-		});
-	} catch (error) {
-		console.error('Update role error:', error);
 		res.status(500).json({ message: 'Server error' });
 	}
 };
@@ -991,50 +898,25 @@ export const deleteAccount = async (req: Request, res: Response): Promise<void> 
 		// Check if user is a company admin
 		const company = await Company.findOne({ adminId: userId });
 
+		// The requester is always included, even without a companyId
+		const userIds = [currentUser._id];
 		if (company) {
 			// CASCADE DELETE: ADMIN is deleting. Wipe the entire company.
-			
-			// 1. Find all users associated with this company
-			const companyUsers = await User.find({ companyId: company._id });
-			const userIds = companyUsers.map(u => u._id);
+			const companyUsers = await User.find({ companyId: company._id, _id: { $ne: currentUser._id } });
+			userIds.push(...companyUsers.map(u => u._id));
+		}
 
-			// 2. Delete all related data for all company users
-			await Promise.all([
-				CabinetItem.deleteMany({ userId: { $in: userIds } }),
-				RefreshToken.deleteMany({ userId: { $in: userIds } }),
-				Product.deleteMany({ createdBy: { $in: userIds } }),
-				Batch.deleteMany({ createdBy: { $in: userIds } })
-			]);
-
-			// 3. Delete all company users
-			await User.deleteMany({ companyId: company._id });
-
-			// 4. Delete the company itself
+		for (const id of userIds) {
+			await deleteUserData(id);
+		}
+		await User.deleteMany({ _id: { $in: userIds } });
+		if (company) {
 			await Company.findByIdAndDelete(company._id);
-		} else {
-			// INDIVIDUAL DELETE: Standard customer or non-admin employee
-			
-			// 1. Delete associated data
-			await Promise.all([
-				CabinetItem.deleteMany({ userId }),
-				RefreshToken.deleteMany({ userId }),
-				// If they happen to have products/batches (e.g. employee), delete those too
-				Product.deleteMany({ createdBy: userId }),
-				Batch.deleteMany({ createdBy: userId })
-			]);
-
-			// 2. Delete the user
-			await User.findByIdAndDelete(userId);
 		}
 
 		// Clear cookies for the requester
-		const cookieOptions = {
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: (process.env.NODE_ENV === 'production' ? 'strict' : 'lax') as 'strict' | 'lax',
-		};
-		res.clearCookie('accessToken', cookieOptions);
-		res.clearCookie('refreshToken', cookieOptions);
+		res.clearCookie('accessToken', sessionCookieOptions());
+		res.clearCookie('refreshToken', sessionCookieOptions());
 
 		res.json({ message: 'Account and associated data deleted successfully' });
 	} catch (error) {
@@ -1052,6 +934,11 @@ export const changeEmail = async (req: Request, res: Response): Promise<void> =>
 
 	if (!newEmail) {
 		res.status(400).json({ message: 'New email is required' });
+		return;
+	}
+
+	if (!EMAIL_REGEX.test(newEmail)) {
+		res.status(400).json({ message: 'Invalid email format' });
 		return;
 	}
 
@@ -1090,14 +977,6 @@ export const changeEmail = async (req: Request, res: Response): Promise<void> =>
 
 		await user.save();
 
-		// Update company ID if manufacturer
-		const emailDomain = user.email.split('@')[1];
-		const company = await Company.findOne({ domain: emailDomain });
-		if (company && user.role === 'manufacturer') {
-			user.companyId = company._id;
-			await user.save();
-		}
-
 		await sendEmailVerification(
 			user.email,
 			verificationOtp,
@@ -1131,17 +1010,9 @@ export const requestPasswordReset = async (req: Request, res: Response): Promise
 	try {
 		const user = await User.findOne({ email: (email as string).toLowerCase() });
 
-		if (!user) {
-			// Return 200 even for unknown emails (no enumeration)
+		// Unknown and Google-only accounts get the same answer as everyone else
+		if (!user?.password) {
 			res.json(genericSuccess);
-			return;
-		}
-
-		if (!user.password) {
-			// Google-SSO only account — inform the user specifically
-			res.status(400).json({
-				message: 'This account uses Google Sign-In and does not have a password. Please log in with Google.',
-			});
 			return;
 		}
 
@@ -1156,7 +1027,7 @@ export const requestPasswordReset = async (req: Request, res: Response): Promise
 
 		await user.save();
 
-		await sendPasswordResetOTP(user.email, otp, user.name);
+		void sendPasswordResetOTP(user.email, otp, user.name);
 
 		res.json(genericSuccess);
 	} catch (err) {
@@ -1181,13 +1052,8 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
 	try {
 		const user = await User.findOne({ email: (email as string).toLowerCase() });
 
-		if (!user) {
+		if (!user?.resetPasswordOtp || !user.resetPasswordOtpExpiresAt) {
 			res.status(400).json({ message: 'Invalid or expired reset code' });
-			return;
-		}
-
-		if (!user.resetPasswordOtp || !user.resetPasswordOtpExpiresAt) {
-			res.status(400).json({ message: 'No reset code found. Please request a new one.' });
 			return;
 		}
 
@@ -1196,12 +1062,12 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
 			user.resetPasswordOtp = null;
 			user.resetPasswordOtpExpiresAt = null;
 			await user.save();
-			res.status(400).json({ message: 'Reset code has expired. Please request a new one.' });
+			res.status(400).json({ message: 'Invalid or expired reset code' });
 			return;
 		}
 
 		if (user.resetPasswordOtp !== otp) {
-			res.status(400).json({ message: 'Invalid reset code' });
+			res.status(400).json({ message: 'Invalid or expired reset code' });
 			return;
 		}
 
@@ -1218,7 +1084,7 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
 		await user.save();
 
 		// Invalidate all existing sessions for security
-		await RefreshToken.updateMany({ userId: user._id }, { isActive: false });
+		await revokeSessions({ userId: user._id });
 
 		res.json({ message: 'Password reset successfully. Please log in with your new password.' });
 	} catch (err) {
