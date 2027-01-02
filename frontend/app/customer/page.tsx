@@ -145,15 +145,15 @@ export default function CustomerDashboard() {
         }
       />
 
-      {/* TOP ROW: Hero Carousel & Inventory Sidebar */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Reminder and Quick Actions stack beside Inventory, so the reminder keeps its own height */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 lg:grid-rows-[auto_1fr] gap-6">
         {/* Safety Profile Hero */}
-        <div className="lg:col-span-2 flex flex-col">
+        <div className="lg:col-span-2 min-w-0">
           <UpcomingDoseCarousel />
         </div>
 
         {/* My Medicines Sidebar */}
-        <section className="flex flex-col h-full bg-card rounded-[2rem] border p-6 shadow-sm">
+        <section className="lg:row-span-2 flex flex-col h-full bg-card rounded-[2rem] border p-6 shadow-sm">
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-lg font-bold flex items-center gap-2 text-foreground">
               <Pill className="h-5 w-5 text-primary" /> Inventory
@@ -251,12 +251,9 @@ export default function CustomerDashboard() {
             )}
           </div>
         </section>
-      </div>
 
-      {/* MIDDLE ROW: Quick Actions & Alerts */}
-      <div className="grid lg:grid-cols-2 gap-6">
         {/* Quick Actions */}
-        <section className="space-y-4">
+        <section className="lg:col-span-2 space-y-4">
           <h2 className="text-lg font-bold px-1">Quick Actions</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {[
@@ -310,7 +307,7 @@ export default function CustomerDashboard() {
         </section>
 
         {/* Safety Feed */}
-        <section className="space-y-4 flex flex-col">
+        <section className="lg:col-span-3 space-y-4 flex flex-col">
           <h2 className="text-lg font-bold flex items-center gap-2 px-1">
             <BellRing className="h-5 w-5 text-foreground" /> Safety Alerts
           </h2>

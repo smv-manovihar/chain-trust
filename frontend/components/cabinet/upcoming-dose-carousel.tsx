@@ -164,16 +164,16 @@ export function UpcomingDoseCarousel() {
   }
 
   return (
-    <div className="relative group/carousel h-full flex flex-col">
+    <div className="relative group/carousel">
       <Carousel
         opts={{ align: "start", loop: false }}
-        className="w-full h-full flex-1 flex flex-col [&>div:first-child]:flex-1"
+        className="w-full"
       >
-        <CarouselContent className="-ml-4 h-full">
+        <CarouselContent className="-ml-4">
           {upcoming.map((dose, index) => (
             <CarouselItem
               key={`${dose.cabinetItemId}-${index}`}
-              className="pl-4 basis-full lg:basis-full h-full"
+              className="pl-4 basis-full"
             >
               <Card
                 className={cn(
